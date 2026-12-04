@@ -1,0 +1,141 @@
+import { useState } from 'react';
+import { MFG_MATRIX_PARTS } from '../../data/sbc350Data';
+import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
+
+const MFG_MODEL_MAP: Record<string, PreviewPartModel> = {
+  'mfg-1': 'gasket-mls',
+  'mfg-2': 'blower-manifold',
+  'mfg-3': 'orange-block',
+};
+
+export function MfgMatrixTab() {
+  const [selectedMfgId, setSelectedMfgId] = useState<string>('mfg-1');
+  const totalCost = MFG_MATRIX_PARTS.reduce((sum, part) => sum + part.unitCost, 0);
+  const selectedPart = MFG_MATRIX_PARTS.find((p) => p.id === selectedMfgId) ?? MFG_MATRIX_PARTS[0];
+
+  return (
+    <div className="space-y-4">
+      {/* Top Manufacturing Summary Strip */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="border border-[#243244] bg-[#0e151f] rounded-md p-4">
+          <div className="font-mono text-[10px] text-slate-400">ROUTED PART PACKAGES</div>
+          <div className="font-mono text-xl font-bold text-slate-100 mt-1 tabular-nums">
+            {MFG_MATRIX_PARTS.length} ROUTED PARTS
+          </div>
+          <div className="font-mono text-xs text-slate-400 mt-1">
+            Lead time window: 3–5 wk each · CONCEPT estimates
+          </div>
+        </div>
+
+        <div className="border border-[#243244] bg-[#0e151f] rounded-md p-4">
+          <div className="font-mono text-[10px] text-slate-400">ROUTING TOPOLOGY</div>
+          <div className="font-mono text-xl font-bold text-sky-300 mt-1">
+            PROCESS MIX 2
+          </div>
+          <div className="font-mono text-xs text-slate-400 mt-1">
+            Sheet/Stamping + 5-Axis CNC/Cast Streams
+          </div>
+        </div>
+
+        <div className="border border-sky-500/40 bg-[#0d1824] rounded-md p-4">
+          <div className="font-mono text-[10px] text-sky-300">ROLLUP ESTIMATE (CONCEPT)</div>
+          <div className="font-mono text-xl font-bold text-slate-100 mt-1 tabular-nums">
+            TOTAL COST ${totalCost.toLocaleString()}
+          </div>
+          <div className="font-mono text-xs text-slate-400 mt-1">
+            $1,350 + $3,000 + $8,400 prototype batch
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-4">
+        {/* MFG Matrix Table */}
+        <section className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-[#243244] bg-[#101721]">
+            <h2 className="font-mono text-xs font-semibold tracking-wider text-slate-100">
+              MANUFACTURING ROUTING MATRIX
+            </h2>
+            <span className="font-mono text-xs text-sky-300">PROCESS MIX 2 · CONCEPT</span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#243244] bg-[#111925] font-mono text-[11px] text-slate-400">
+                  <th className="py-3 px-4 font-semibold">PART NO.</th>
+                  <th className="py-3 px-4 font-semibold">ROUTED PART</th>
+                  <th className="py-3 px-4 font-semibold">PROCESS</th>
+                  <th className="py-3 px-4 font-semibold">MATERIAL</th>
+                  <th className="py-3 px-4 font-semibold">LEAD TIME</th>
+                  <th className="py-3 px-4 font-semibold text-right">UNIT COST</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1b2736] text-xs">
+                {MFG_MATRIX_PARTS.map((part) => {
+                  const isSelected = part.id === selectedMfgId;
+                  return (
+                    <tr
+                      key={part.id}
+                      onClick={() => setSelectedMfgId(part.id)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected ? 'bg-sky-500/15' : 'hover:bg-[#101823]'
+                      }`}
+                    >
+                      <td className="py-3.5 px-4 font-mono text-sky-300 whitespace-nowrap">
+                        {part.partNumber}
+                        {part.partNumber.startsWith('QF-') && (
+                          <div className="text-[10px] text-amber-300">(placeholder)</div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 font-semibold text-slate-100">
+                        {part.partName}
+                        <div className="font-mono text-[10px] font-normal text-slate-400">
+                          {part.vendorClass}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-200">{part.process}</td>
+                      <td className="py-3.5 px-4 text-slate-300">{part.material}</td>
+                      <td className="py-3.5 px-4 font-mono text-amber-300 tabular-nums whitespace-nowrap">
+                        {part.leadTime}
+                      </td>
+                      <td className="py-3.5 px-4 font-mono text-right font-semibold text-slate-100 tabular-nums whitespace-nowrap">
+                        ${part.unitCost.toLocaleString()}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[#2a3b50] bg-[#101824] font-mono text-xs">
+                  <td colSpan={4} className="py-3 px-4 text-slate-400">
+                    PROCESS MIX 2 · ALL LEAD TIMES 3–5 WK · CONCEPT BUDGET
+                  </td>
+                  <td className="py-3 px-4 text-right font-semibold text-sky-300">TOTAL COST</td>
+                  <td className="py-3 px-4 text-right font-bold text-slate-100 tabular-nums">
+                    ${totalCost.toLocaleString()}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+
+        {/* Realistic PBR Preview of Selected Manufacturing Part */}
+        <section className="border border-[#243244] bg-[#0e151f] rounded-md p-3.5 flex flex-col gap-2.5 font-mono text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-sky-300 font-semibold">ROUTED PART PBR PREVIEW</span>
+            <span className="text-[10px] text-amber-300">CONCEPT</span>
+          </div>
+          <RealisticPartViewport
+            model={MFG_MODEL_MAP[selectedPart.id] ?? 'gasket-mls'}
+            heightClass="h-[220px]"
+          />
+          <div className="text-[11px] text-slate-200 font-semibold">{selectedPart.partName}</div>
+          <div className="text-[10px] text-slate-400">
+            Click any row to inspect geometry in studio PBR.
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
