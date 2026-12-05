@@ -1,3 +1,5 @@
+// polyforge-app/src/utils/engineMath.ts
+
 export interface CrankKinematics {
   crankAngleDeg: number;
   camAngleDeg: number;
@@ -10,12 +12,74 @@ export interface CrankKinematics {
   activeFiringCylinder: number;
 }
 
-const FIRING_ORDER = [1, 8, 4, 3, 6, 5, 7, 2];
+export type EngineAnchorId = 'verified-baseline' | 'rev-b-prototype';
 
-/**
- * Computes slider-crank kinematics for an SBC 350 cylinder.
- * Height is measured from BDC (0.000 in) up to TDC (strokeIn, 3.480 in).
- */
+export interface EngineAnchorProfile {
+  readonly id: EngineAnchorId;
+  readonly label: string;
+  readonly provenance: 'SOURCED' | 'CONCEPT';
+  readonly boreIn: number;
+  readonly strokeIn: number;
+  readonly rodLengthIn: number;
+  readonly rodRatio: number;
+  readonly displacementCid: number;
+  readonly horsepower: number;
+  readonly torqueLbFt: number;
+  readonly torqueRpm: number;
+  readonly horsepowerRpm: number;
+  readonly redlineRpm: number;
+  readonly compressionRatio: number | null;
+  readonly deckHeightIn: number | null;
+  readonly quenchIn: number | null;
+  readonly anchorNote: string;
+}
+
+export const ENGINE_ANCHOR_PROFILES: Readonly<Record<EngineAnchorId, EngineAnchorProfile>> =
+  Object.freeze({
+    'verified-baseline': Object.freeze({
+      id: 'verified-baseline',
+      label: "Ray's Verified Baseline (Locked SBC 350 Carb)",
+      provenance: 'SOURCED',
+      boreIn: 4.0,
+      strokeIn: 3.48,
+      rodLengthIn: 5.7,
+      rodRatio: Number((5.7 / 3.48).toFixed(2)),
+      displacementCid: 349.85,
+      horsepower: 385,
+      torqueLbFt: 414,
+      torqueRpm: 3800,
+      horsepowerRpm: 5500,
+      redlineRpm: 6200,
+      compressionRatio: null,
+      deckHeightIn: 9.025,
+      quenchIn: 0.054,
+      anchorNote:
+        'Locked reference anchor (385 hp / 414 lb-ft, 349.85 CID, 5.700" rod). Compression ratio omitted because RAYS_VERIFIED_BASELINE specifies 64cc / 0.054" quench without piston dome/dish volume.',
+    }),
+    'rev-b-prototype': Object.freeze({
+      id: 'rev-b-prototype',
+      label: 'ACTIVE ENGINE — SBC 350 Rev B Prototype',
+      provenance: 'CONCEPT',
+      boreIn: 4.0,
+      strokeIn: 3.48,
+      rodLengthIn: 5.15,
+      rodRatio: 1.48,
+      displacementCid: 350.02,
+      horsepower: 275,
+      torqueLbFt: 325.4,
+      torqueRpm: 3700,
+      horsepowerRpm: 5500,
+      redlineRpm: 6200,
+      compressionRatio: 9.99,
+      deckHeightIn: null,
+      quenchIn: null,
+      anchorNote:
+        'Separate Rev B prototype tune card (275 hp / 325.4 lb-ft, 350.02 CID, 5.15" rod). Default anchor for legacy engineMath functions; never overwrites the locked 385/414 baseline.',
+    }),
+  });
+
+const FIRING_ORDER = [1, 8, 4, 3, 6, 5, 7, 2] as const;
+
 export function calculateCrankKinematics(
   crankAngleDeg: number,
   rpm: number,
@@ -27,8 +91,6 @@ export function calculateCrankKinematics(
   const r = strokeIn / 2;
   const l = rodLengthIn;
   const lambda = r / l;
-
-  // Distance of wrist pin above crank center
   const sinT = Math.sin(theta);
   const cosT = Math.cos(theta);
   const underRoot = Math.max(0, 1 - lambda * lambda * sinT * sinT);
@@ -36,23 +98,17 @@ export function calculateCrankKinematics(
   const pinAboveCenter = r * cosT + l * root;
   const bdcPin = l - r;
   const pistonHeightIn = Math.max(0, pinAboveCenter - bdcPin);
-
-  // Instantaneous velocity dx/dtheta * omega
-  const omega = (2 * Math.PI * rpm) / 60; // rad/s
-  const dxDtheta = -r * (sinT + (lambda * sinT * cosT) / root); // in/rad
+  const omega = (2 * Math.PI * rpm) / 60;
+  const dxDtheta = -r * (sinT + (lambda * sinT * cosT) / root);
   const velInPerSec = dxDtheta * omega;
   const pistonVelocityFtMin = (velInPerSec / 12) * 60;
   const pistonVelocityMs = velInPerSec * 0.0254;
-
   const rodAngleDeg = (Math.asin(Math.min(1, Math.max(-1, lambda * sinT))) * 180) / Math.PI;
   const rodRatio = Number((l / strokeIn).toFixed(2));
   const rodRatioFlag = rodRatio < 1.5 || rodRatio > 1.8;
-
   const cylIndex = Math.floor(normalizedDeg / 90) % FIRING_ORDER.length;
   const activeFiringCylinder = FIRING_ORDER[cylIndex];
-  // Saved Cam Rule: cam rotates at half crank speed (cam rotation = crank angle x 0.5)
   const camAngleDeg = Number((normalizedDeg * 0.5).toFixed(1));
-
   return {
     crankAngleDeg: normalizedDeg,
     camAngleDeg,
@@ -63,6 +119,36 @@ export function calculateCrankKinematics(
     rodRatio,
     rodRatioFlag,
     activeFiringCylinder,
+  };
+}
+
+export interface AnchoredCrankKinematics extends CrankKinematics {
+  anchorId: EngineAnchorId;
+  anchorLabel: string;
+  anchorProvenance: 'SOURCED' | 'CONCEPT';
+  rodLengthIn: number;
+  strokeIn: number;
+}
+
+export function calculateCrankKinematicsForAnchor(
+  crankAngleDeg: number,
+  rpm: number,
+  anchorId: EngineAnchorId,
+): AnchoredCrankKinematics {
+  const profile = ENGINE_ANCHOR_PROFILES[anchorId];
+  const base = calculateCrankKinematics(
+    crankAngleDeg,
+    rpm,
+    profile.strokeIn,
+    profile.rodLengthIn,
+  );
+  return {
+    ...base,
+    anchorId: profile.id,
+    anchorLabel: profile.label,
+    anchorProvenance: profile.provenance,
+    rodLengthIn: profile.rodLengthIn,
+    strokeIn: profile.strokeIn,
   };
 }
 
@@ -80,11 +166,6 @@ export interface GasketMetrics {
   profileFlag: string;
 }
 
-/**
- * Computes parametric SBC Head Gasket volume & weight.
- * Default dimensions (W 24.00", H 10.00", fillet 0.50", hole 0.75", thickness 0.25", 3-hole pattern, 0" pocket)
- * yield Volume 17.66 in^3 and Est. Weight 1.75 lbs (with gasket relief cutouts factored in).
- */
 export function calculateGasketMetrics(
   widthIn: number,
   heightIn: number,
@@ -97,21 +178,15 @@ export function calculateGasketMetrics(
   const safeFillet = Math.min(filletIn, Math.min(widthIn, heightIn) * 0.45);
   const grossArea = widthIn * heightIn - (4 - Math.PI) * safeFillet * safeFillet;
   const holeArea = holeCount * Math.PI * (holeDiaIn / 2) * (holeDiaIn / 2);
-
-  // Calibrated chamber & coolant passage relief ratio matching Rev B gasket blank:
-  // At 24 x 10 x 0.25 with 0.50 fillet and 3x 0.75 holes, net volume = 17.66 in^3, weight = 1.75 lbs
   const defaultGross = 24 * 10 - (4 - Math.PI) * 0.5 * 0.5 - 3 * Math.PI * 0.375 * 0.375;
   const netBlankFactor = 17.66 / (defaultGross * 0.25);
-
   const netArea = Math.max(1, grossArea - holeArea) * netBlankFactor;
   const clampedPocket = Math.max(0, Math.min(thicknessIn * 0.75, pocketDepthIn));
   const pocketArea = widthIn * heightIn * 0.14;
   const pocketVol = clampedPocket * pocketArea;
   const volumeIn3 = Number(Math.max(0.5, netArea * thicknessIn - pocketVol).toFixed(2));
-  // Effective MLS/composite laminate density calibrated to 1.75 lbs @ 17.66 in^3 (~0.09909 lb/in^3)
   const effectiveDensity = 1.75 / 17.66;
   const estWeightLbs = Number((volumeIn3 * effectiveDensity).toFixed(2));
-
   return {
     widthIn,
     heightIn,
@@ -136,25 +211,26 @@ export interface ComputedEngineSpec {
   appliedCount: number;
 }
 
+export interface UpgradeDeltaItem {
+  id: string;
+  cost: number;
+  hpDelta: number;
+  torqueDelta: number;
+  redlineDelta: number;
+  compressionDelta: number;
+}
+
 export function applyUpgradesToSpec(
   selectedIds: string[],
-  upgrades: Array<{
-    id: string;
-    cost: number;
-    hpDelta: number;
-    torqueDelta: number;
-    redlineDelta: number;
-    compressionDelta: number;
-  }>,
+  upgrades: UpgradeDeltaItem[],
 ): ComputedEngineSpec {
   const selectedSet = new Set(selectedIds);
   let totalUpgradeCost = 0;
-  let hp = 275;
-  let torque = 325.4;
-  let redline = 6200;
-  let compression = 9.99;
+  let hp = ENGINE_ANCHOR_PROFILES['rev-b-prototype'].horsepower;
+  let torque = ENGINE_ANCHOR_PROFILES['rev-b-prototype'].torqueLbFt;
+  let redline = ENGINE_ANCHOR_PROFILES['rev-b-prototype'].redlineRpm;
+  let compression = ENGINE_ANCHOR_PROFILES['rev-b-prototype'].compressionRatio ?? 9.99;
   let appliedCount = 0;
-
   for (const item of upgrades) {
     if (selectedSet.has(item.id)) {
       totalUpgradeCost += item.cost;
@@ -165,13 +241,62 @@ export function applyUpgradesToSpec(
       appliedCount += 1;
     }
   }
-
   return {
     totalUpgradeCost,
     horsepower: Math.round(hp),
     torqueLbFt: Number(torque.toFixed(1)),
     redlineRpm: redline,
     compressionRatio: Number(compression.toFixed(2)),
+    appliedCount,
+  };
+}
+
+export interface AnchoredUpgradeSpec {
+  anchorId: EngineAnchorId;
+  anchorLabel: string;
+  provenance: 'SOURCED' | 'CONCEPT';
+  totalUpgradeCost: number;
+  horsepower: number;
+  torqueLbFt: number;
+  redlineRpm: number;
+  compressionRatio: number | null;
+  appliedCount: number;
+}
+
+export function applyUpgradesToAnchor(
+  anchorId: EngineAnchorId,
+  selectedIds: string[],
+  upgrades: UpgradeDeltaItem[],
+): AnchoredUpgradeSpec {
+  const profile = ENGINE_ANCHOR_PROFILES[anchorId];
+  const selectedSet = new Set(selectedIds);
+  let totalUpgradeCost = 0;
+  let hp = profile.horsepower;
+  let torque = profile.torqueLbFt;
+  let redline = profile.redlineRpm;
+  let compression: number | null = profile.compressionRatio;
+  let appliedCount = 0;
+  for (const item of upgrades) {
+    if (selectedSet.has(item.id)) {
+      totalUpgradeCost += item.cost;
+      hp += item.hpDelta;
+      torque += item.torqueDelta;
+      redline += item.redlineDelta;
+      if (compression !== null) {
+        compression += item.compressionDelta;
+      }
+      appliedCount += 1;
+    }
+  }
+  return {
+    anchorId: profile.id,
+    anchorLabel: profile.label,
+    provenance: appliedCount === 0 ? profile.provenance : 'CONCEPT',
+    totalUpgradeCost,
+    horsepower: Math.round(hp),
+    torqueLbFt: Number(torque.toFixed(1)),
+    redlineRpm: redline,
+    compressionRatio: compression === null ? null : Number(compression.toFixed(2)),
     appliedCount,
   };
 }
@@ -187,7 +312,7 @@ export interface TuneAdvisoryResult {
   }>;
 }
 
-export function evaluateTuneState(params: {
+export interface TuneStateInput {
   rpm: number;
   ve: number;
   sparkDeg: number;
@@ -200,19 +325,31 @@ export function evaluateTuneState(params: {
   oilTempF: number;
   coolantF: number;
   egtF: number;
-}): TuneAdvisoryResult {
+}
+
+export interface AnchoredTuneAdvisoryResult extends TuneAdvisoryResult {
+  anchorId: EngineAnchorId;
+  anchorLabel: string;
+  provenance: 'CONCEPT';
+  modelScopeNote: string;
+}
+
+export function evaluateTuneStateForAnchor(
+  anchorId: EngineAnchorId,
+  params: TuneStateInput,
+): AnchoredTuneAdvisoryResult {
+  const profile = ENGINE_ANCHOR_PROFILES[anchorId];
   const veFactor = params.ve / 100;
   const boostFactor = 1 + Math.max(0, params.boostPsi) / 14.7;
   const afrFactor = params.afr >= 11.5 && params.afr <= 13.2 ? 1.0 : 0.92;
   const sparkPenalty = params.sparkDeg > 38 ? 0.96 : 1.0;
-
-  const rpmRatio = Math.min(1.25, Math.max(0.25, params.rpm / 3700));
-  const torqueCurve = 325.4 * (0.78 + 0.22 * Math.sin(Math.min(1, rpmRatio) * Math.PI * 0.5));
+  const rpmRatio = Math.min(1.25, Math.max(0.25, params.rpm / profile.torqueRpm));
+  const torqueCurve =
+    profile.torqueLbFt * (0.78 + 0.22 * Math.sin(Math.min(1, rpmRatio) * Math.PI * 0.5));
   const estimatedTorqueLbFt = Number(
     (torqueCurve * veFactor * boostFactor * afrFactor * sparkPenalty).toFixed(1),
   );
   const estimatedHp = Math.round((estimatedTorqueLbFt * params.rpm) / 5252);
-
   const checklist: TuneAdvisoryResult['checklist'] = [
     {
       id: 'chk-fuel',
@@ -250,11 +387,24 @@ export function evaluateTuneState(params: {
       detail: `${params.oilPressurePsi} psi (min 10 psi per 1,000 rpm)`,
     },
   ];
-
   return {
+    anchorId: profile.id,
+    anchorLabel: profile.label,
+    provenance: 'CONCEPT',
+    modelScopeNote:
+      'Reduced-order parametric tune advisory (NOT physical dyno telemetry or 1D GT-Power).',
     estimatedTorqueLbFt,
     estimatedHp,
     checklist,
+  };
+}
+
+export function evaluateTuneState(params: TuneStateInput): TuneAdvisoryResult {
+  const res = evaluateTuneStateForAnchor('rev-b-prototype', params);
+  return {
+    estimatedTorqueLbFt: res.estimatedTorqueLbFt,
+    estimatedHp: res.estimatedHp,
+    checklist: res.checklist,
   };
 }
 
@@ -300,11 +450,9 @@ export function evaluateToleranceFitCheck(
       message: 'Enter positive nominal size and tolerance values in inches.',
     };
   }
-
   const minLimitIn = Number((nominalIn - toleranceIn).toFixed(4));
   const maxLimitIn = Number((nominalIn + toleranceIn).toFixed(4));
   const ratio = toleranceIn / nominalIn;
-
   let fitClass = 'Coarse / Uncalibrated (IT12+)';
   if (toleranceIn <= 0.0005) {
     fitClass = 'Precision / Close Slide Fit (IT5–IT6)';
@@ -315,14 +463,10 @@ export function evaluateToleranceFitCheck(
   } else if (toleranceIn <= 0.015) {
     fitClass = 'Standard Stamping / Gasket Fit (IT10–IT11)';
   }
-
-  // App's own checks: precision/standard machining envelope (<= 0.015" and <= 5% of nominal, positive min)
   const passesAppChecks = minLimitIn > 0 && toleranceIn <= 0.015 && ratio <= 0.05;
-
   const message = passesAppChecks
     ? `PASS — Within PolyForge 3D machining envelope (${minLimitIn.toFixed(4)}" to ${maxLimitIn.toFixed(4)}").`
     : `FAIL — Exceeds PolyForge 3D tolerance envelope (max ±0.0150" / 5% nominal).`;
-
   return {
     valid: true,
     nominalIn,
@@ -342,9 +486,6 @@ export interface BoltCirclePoint {
   yIn: number;
 }
 
-/**
- * Circular flange bolt-circle tool — strictly for circular flanges ONLY (never head-bolt patterns).
- */
 export function calculateCircularFlangeBoltPattern(
   boltCircleDiaIn: number,
   boltCount: number,
@@ -399,7 +540,8 @@ export function evaluateSelfChecks(input: {
       id: 'sc-port-spacing',
       label: 'Port Spacing Non-Derivation Guard',
       status: !input.portSpacingDerived ? 'PASS' : 'UNVERIFIED',
-      detail: 'Port spacing remains flagged NEEDING RAY\'S MEASUREMENT (not derived from 4.400" bore spacing).',
+      detail:
+        'Port spacing remains flagged NEEDING RAY\'S MEASUREMENT (not derived from 4.400" bore spacing).',
     },
     {
       id: 'sc-bolt-circle',
@@ -422,4 +564,68 @@ export function evaluateSelfChecks(input: {
   ];
 }
 
+export interface AnchorConsistencyFinding {
+  readonly code: string;
+  readonly severity: 'INFO' | 'WARNING';
+  readonly message: string;
+}
 
+export interface AnchorAuditReport {
+  readonly lockedBaseline: EngineAnchorProfile;
+  readonly revBPrototype: EngineAnchorProfile;
+  readonly findings: AnchorConsistencyFinding[];
+}
+
+export function auditSbc350AnchorConsistency(input: {
+  catalogEntries: ReadonlyArray<{
+    id: string;
+    name: string;
+    displacementCi: number;
+    horsepower: number;
+    torqueLbFt: number;
+  }>;
+  aeroforgeEngines: ReadonlyArray<{
+    id: string;
+    name: string;
+    ci: number;
+    hp: number;
+    tq: number;
+    provenance: string;
+  }>;
+}): AnchorAuditReport {
+  const findings: AnchorConsistencyFinding[] = [];
+  const baseline = ENGINE_ANCHOR_PROFILES['verified-baseline'];
+  const revB = ENGINE_ANCHOR_PROFILES['rev-b-prototype'];
+  const aeroSbc350 = input.aeroforgeEngines.find((e) => e.id === 'SBC 350');
+  if (
+    aeroSbc350 &&
+    /rev\s*b/i.test(aeroSbc350.name) &&
+    aeroSbc350.hp === baseline.horsepower &&
+    aeroSbc350.tq === baseline.torqueLbFt
+  ) {
+    findings.push({
+      code: 'AEROFORGE_REVB_LABEL_MISMATCH',
+      severity: 'WARNING',
+      message:
+        `AEROFORGE_ENGINES_12['SBC 350'] is named "${aeroSbc350.name}" but carries locked baseline outputs (${aeroSbc350.hp} hp / ${aeroSbc350.tq} lb-ft, ${aeroSbc350.ci} ci, ${aeroSbc350.provenance}) instead of Rev B prototype outputs (${revB.horsepower} hp / ${revB.torqueLbFt} lb-ft, ${revB.displacementCid} ci). Kept separate — not silently merged.`,
+    });
+  }
+  const catalogSbc350 = input.catalogEntries.find((e) => e.id === 'SBC 350');
+  if (
+    catalogSbc350 &&
+    catalogSbc350.horsepower === revB.horsepower &&
+    catalogSbc350.torqueLbFt === revB.torqueLbFt
+  ) {
+    findings.push({
+      code: 'CATALOG_REVB_SEPARATION_ACTIVE',
+      severity: 'INFO',
+      message:
+        `ENGINE_CATALOG['SBC 350'] holds Rev B prototype (${catalogSbc350.horsepower} hp / ${catalogSbc350.torqueLbFt} lb-ft, ${catalogSbc350.displacementCi} CID, 5.15" rod) separate from locked baseline (${baseline.horsepower} hp / ${baseline.torqueLbFt} lb-ft, ${baseline.displacementCid} CID, 5.700" rod).`,
+    });
+  }
+  return {
+    lockedBaseline: baseline,
+    revBPrototype: revB,
+    findings,
+  };
+}

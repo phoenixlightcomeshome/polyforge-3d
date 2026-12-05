@@ -9,6 +9,9 @@ import {
   EvaluatedSolidSpecs,
   formatUnitValue,
 } from '../../utils/studioEngine';
+import { ParametricEngineSpec } from '../../data/parametricEngines';
+import { AutoPartKnowledgeItem } from '../../data/autoPartsKnowledge';
+import { Uploaded3dFileAsset, UploadedImageAsset } from '../../data/sharedAssets';
 import { ModelerModule } from '../studio/ModelerModule';
 import { DraftModule } from '../studio/DraftModule';
 import { WorkspaceModule } from '../studio/WorkspaceModule';
@@ -25,6 +28,21 @@ interface PolyForgeStudioTabProps {
   onChangeStudioState: (updater: (prev: PolyForgeStudioState) => PolyForgeStudioState) => void;
   onRefreshHardware: () => void;
   onJumpToBenchFea?: () => void;
+  loadedEngineSpec?: ParametricEngineSpec;
+  onLoadCustomEngineSpec?: (spec: ParametricEngineSpec) => void;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
+  uploadedImages?: UploadedImageAsset[];
+  onUploadImage?: (asset: UploadedImageAsset) => void;
+  onRemoveImage?: (id: string) => void;
+  activeTextureImageId?: string | null;
+  onSelectTextureImage?: (id: string | null) => void;
+  activeBackdropImageId?: string | null;
+  onSelectBackdropImage?: (id: string | null) => void;
+  uploaded3dFiles?: Uploaded3dFileAsset[];
+  active3dFileId?: string | null;
+  onUpload3dFile?: (file: Uploaded3dFileAsset) => void;
+  onSelect3dFile?: (id: string | null) => void;
+  onRemove3dFile?: (id: string) => void;
 }
 
 const STUDIO_MODULES: Array<{
@@ -51,8 +69,24 @@ export function PolyForgeStudioTab({
   onChangeStudioState,
   onRefreshHardware,
   onJumpToBenchFea,
+  loadedEngineSpec,
+  onLoadCustomEngineSpec,
+  loadedAutoPart = null,
+  uploadedImages = [],
+  onUploadImage,
+  onRemoveImage,
+  activeTextureImageId = null,
+  onSelectTextureImage,
+  activeBackdropImageId = null,
+  onSelectBackdropImage,
+  uploaded3dFiles = [],
+  active3dFileId = null,
+  onUpload3dFile,
+  onSelect3dFile,
+  onRemove3dFile,
 }: PolyForgeStudioTabProps) {
   const activeSpacePart = SPACE_PART_TEMPLATES.find((t) => t.id === studioState.activeSpacePartId);
+  const active3dFile = uploaded3dFiles.find((f) => f.id === active3dFileId) ?? null;
 
   return (
     <div className="space-y-3">
@@ -130,6 +164,13 @@ export function PolyForgeStudioTab({
           state={studioState}
           solidSpecs={solidSpecs}
           onChangeState={onChangeStudioState}
+          loadedEngineSpec={loadedEngineSpec}
+          uploadedImages={uploadedImages}
+          activeTextureImageId={activeTextureImageId}
+          onUploadImage={onUploadImage}
+          onSelectTextureImage={onSelectTextureImage}
+          onRemoveImage={onRemoveImage}
+          active3dFile={active3dFile}
         />
       )}
       {activeModule === 'draft' && (
@@ -145,6 +186,8 @@ export function PolyForgeStudioTab({
           hardwareCheck={hardwareCheck}
           onChangeState={onChangeStudioState}
           onJumpToBenchFea={onJumpToBenchFea}
+          loadedEngineSpec={loadedEngineSpec}
+          loadedAutoPart={loadedAutoPart}
         />
       )}
       {activeModule === 'render' && (
@@ -153,6 +196,20 @@ export function PolyForgeStudioTab({
           solidSpecs={solidSpecs}
           hardwareCheck={hardwareCheck}
           onChangeState={onChangeStudioState}
+          loadedEngineSpec={loadedEngineSpec}
+          onLoadCustomEngineSpec={onLoadCustomEngineSpec}
+          uploadedImages={uploadedImages}
+          onUploadImage={onUploadImage}
+          onRemoveImage={onRemoveImage}
+          activeTextureImageId={activeTextureImageId}
+          onSelectTextureImage={onSelectTextureImage}
+          activeBackdropImageId={activeBackdropImageId}
+          onSelectBackdropImage={onSelectBackdropImage}
+          uploaded3dFiles={uploaded3dFiles}
+          active3dFileId={active3dFileId}
+          onUpload3dFile={onUpload3dFile}
+          onSelect3dFile={onSelect3dFile}
+          onRemove3dFile={onRemove3dFile}
         />
       )}
       {activeModule === 'video' && (
@@ -161,6 +218,7 @@ export function PolyForgeStudioTab({
           solidSpecs={solidSpecs}
           hardwareCheck={hardwareCheck}
           onChangeState={onChangeStudioState}
+          loadedEngineSpec={loadedEngineSpec}
         />
       )}
       {activeModule === 'hardware' && (

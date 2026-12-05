@@ -21,6 +21,7 @@ import {
   MODULE_HARDWARE_MAP,
   parseDraftDxf,
   resolveParameters,
+  resolveStudioPreviewSubject,
   runAssemblyInterferenceCheck,
   runWorkspaceSimulation,
   solveSketchConstraints,
@@ -193,4 +194,79 @@ test('Hardware Capabilities tiers, per-module map, and live machine evaluator cl
     devicePixelRatio: 1,
   });
   assert.equal(studio8k.detectedTier, '8K Studio');
+});
+
+test('resolveStudioPreviewSubject isolates space parts from engine studio across modeler, render, workspace, and video', () => {
+  for (const subPanel of ['sketch', 'features', 'parameters', 'sheetmetal', 'files']) {
+    assert.equal(
+      resolveStudioPreviewSubject({
+        moduleKind: 'modeler',
+        selectedPartId: 'custom-part',
+        activeSpacePartId: 'docking-flange',
+        modelerSubPanel: subPanel,
+      }),
+      'space-part-only',
+    );
+  }
+
+  assert.equal(
+    resolveStudioPreviewSubject({
+      moduleKind: 'modeler',
+      selectedPartId: 'custom-part',
+      activeSpacePartId: 'docking-flange',
+      modelerSubPanel: 'assemblies',
+    }),
+    'full-studio',
+  );
+
+  assert.equal(
+    resolveStudioPreviewSubject({
+      moduleKind: 'modeler',
+      selectedPartId: 'block',
+      activeSpacePartId: 'docking-flange',
+      modelerSubPanel: 'sketch',
+    }),
+    'full-studio',
+  );
+
+  for (const mod of ['render', 'workspace', 'video'] as const) {
+    assert.equal(
+      resolveStudioPreviewSubject({
+        moduleKind: mod,
+        selectedPartId: 'custom-part',
+        activeSpacePartId: 'docking-flange',
+      }),
+      'space-part-only',
+    );
+  }
+
+  assert.equal(
+    resolveStudioPreviewSubject({
+      moduleKind: 'render',
+      selectedPartId: 'custom-part',
+      activeSpacePartId: 'custom-flange',
+    }),
+    'full-studio',
+  );
+
+  assert.equal(
+    resolveStudioPreviewSubject({
+      moduleKind: 'modeler',
+      selectedPartId: 'custom-part',
+      activeSpacePartId: 'docking-flange',
+      modelerSubPanel: 'sketch',
+      override: 'full-studio',
+    }),
+    'full-studio',
+  );
+
+  assert.equal(
+    resolveStudioPreviewSubject({
+      moduleKind: 'render',
+      selectedPartId: 'block',
+      activeSpacePartId: 'custom-flange',
+      override: 'space-part-only',
+    }),
+    'space-part-only',
+  );
 });

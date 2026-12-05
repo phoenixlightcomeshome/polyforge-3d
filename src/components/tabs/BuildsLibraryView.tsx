@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { Download, FolderOpen, GitCompare, Plus, Save, Trash2, Upload } from 'lucide-react';
 import { TuneParams } from '../../data/sbc350Data';
+import { ParametricEngineSpec } from '../../data/parametricEngines';
+import { computeBuildClearanceDiff } from '../../capabilities/cadKernel';
 import { compareBuildSnapshots } from '../../utils/engineSimulation';
 import { triggerTextFileDownload } from '../../utils/exportGenerators';
 
@@ -25,6 +27,7 @@ interface BuildsLibraryViewProps {
     compressionRatio: number;
   };
   appliedUpgradeIds: string[];
+  loadedEngineSpec?: ParametricEngineSpec;
   onCreateBuild: (name: string) => void;
   onQuickSaveBuild: () => void;
   onLoadBuild: (build: SavedBuildRecord) => void;
@@ -36,6 +39,7 @@ export function BuildsLibraryView({
   builds,
   currentSpec,
   appliedUpgradeIds,
+  loadedEngineSpec,
   onCreateBuild,
   onQuickSaveBuild,
   onLoadBuild,
@@ -89,6 +93,10 @@ export function BuildsLibraryView({
   const comparison = useMemo(
     () => compareBuildSnapshots(resolvedA, resolvedB),
     [resolvedA, resolvedB],
+  );
+  const clearanceDiff = useMemo(
+    () => computeBuildClearanceDiff(resolvedA, resolvedB, loadedEngineSpec),
+    [resolvedA, resolvedB, loadedEngineSpec],
   );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -168,7 +176,16 @@ export function BuildsLibraryView({
         e.target.value = '';
       }
     };
-    reader.readAsText(file);
+    reader.onerror = () => {
+      setImportStatus(`Failed to read snapshot file "${file.name}".`);
+      e.target.value = '';
+    };
+    try {
+      reader.readAsText(file);
+    } catch {
+      setImportStatus(`Could not open snapshot file "${file.name}".`);
+      e.target.value = '';
+    }
   };
 
   // Dyno overlay SVG scales
@@ -388,6 +405,40 @@ export function BuildsLibraryView({
                     ? `+${comparison.compressionDelta}`
                     : comparison.compressionDelta}
                   )
+                </div>
+              </div>
+            </div>
+
+            {/* Clearance Stack-Up Deltas (A → B) */}
+            <div
+              data-testid="builds-clearance-deltas"
+              className="p-2.5 border border-[#243244] bg-[#0e151f] rounded-sm space-y-1.5 text-[10px]"
+            >
+              <div className="text-sky-300 font-semibold">CLEARANCE DELTAS (A → B · CALCULATED)</div>
+              <div className="grid grid-cols-2 gap-1.5 tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Quench Δ:</span>
+                  <span className="text-slate-100">
+                    {clearanceDiff.quenchDeltaIn >= 0 ? `+${clearanceDiff.quenchDeltaIn}` : clearanceDiff.quenchDeltaIn}&quot;
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">PTV Δ:</span>
+                  <span className={clearanceDiff.reportB.ptvStatus === 'PASS' ? 'text-emerald-300' : 'text-rose-300'}>
+                    {clearanceDiff.ptvDeltaIn >= 0 ? `+${clearanceDiff.ptvDeltaIn}` : clearanceDiff.ptvDeltaIn}&quot; ({clearanceDiff.reportB.pistonToValveClearanceIn.toFixed(3)}&quot;)
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Rod Sweep Δ:</span>
+                  <span className="text-slate-100">
+                    {clearanceDiff.rodSweepDeltaIn >= 0 ? `+${clearanceDiff.rodSweepDeltaIn}` : clearanceDiff.rodSweepDeltaIn}&quot;
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Hot Ring Δ:</span>
+                  <span className="text-amber-300">
+                    {clearanceDiff.hotTopRingGapDeltaIn >= 0 ? `+${clearanceDiff.hotTopRingGapDeltaIn}` : clearanceDiff.hotTopRingGapDeltaIn}&quot;
+                  </span>
                 </div>
               </div>
             </div>

@@ -61,3 +61,50 @@ test('Bearing temperatures (main, rod, cam) rise with RPM/load and fall with inc
   assert.ok(highOilFlow.rodBearingTempF < lowOilFlow.rodBearingTempF);
   assert.ok(highOilFlow.mainBearingTempF < lowOilFlow.mainBearingTempF);
 });
+
+test('Coolant, bearing, and airflow simulators react to engine displacement, boost, and cylinders without telemetry drift', () => {
+  const sbc350Coolant = simulateCoolantCircuit({
+    rpm: 2500,
+    loadPct: 70,
+    displacementCid: 349.85,
+    cylinders: 8,
+    boostPsi: 6.5,
+    redlineRpm: 6200,
+    blockMaterial: 'Iron',
+  });
+  const sbc350DefaultCoolant = simulateCoolantCircuit({ rpm: 2500, loadPct: 70 });
+  assert.deepEqual(sbc350Coolant, sbc350DefaultCoolant);
+
+  const bbc454Coolant = simulateCoolantCircuit({
+    rpm: 2500,
+    loadPct: 70,
+    displacementCid: 454,
+    cylinders: 8,
+    boostPsi: 0,
+    redlineRpm: 6000,
+    blockMaterial: 'Iron',
+  });
+  assert.notEqual(bbc454Coolant.flowGpm, sbc350Coolant.flowGpm);
+
+  const i4Air = simulateAirflowAndFuel({
+    rpm: 3000,
+    crankAngleDeg: 0,
+    displacementCid: 122,
+    boostPsi: 14,
+    cylinders: 4,
+    firingOrder: '1-3-4-2',
+    redlineRpm: 7200,
+  });
+  const v8Air = simulateAirflowAndFuel({
+    rpm: 3000,
+    crankAngleDeg: 0,
+    displacementCid: 349.85,
+    boostPsi: 6.5,
+    cylinders: 8,
+    firingOrder: '1-8-4-3-6-5-7-2',
+    redlineRpm: 6200,
+  });
+  assert.notEqual(i4Air.airflowCfm, v8Air.airflowCfm);
+  assert.ok(i4Air.airflowCfm < v8Air.airflowCfm);
+});
+

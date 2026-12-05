@@ -35,8 +35,9 @@ import {
   FeaSimulationOutput,
   formatUnitValue,
   generateCamToolpath,
-  generateGCode,
+  resolveStudioPreviewSubject,
   runWorkspaceSimulation,
+  StudioSceneSubject,
 } from '../../utils/studioEngine';
 import {
   simulateAirflowAndFuel,
@@ -45,6 +46,24 @@ import {
 } from '../../utils/engineThermalFlow';
 import { triggerTextFileDownload } from '../../utils/exportGenerators';
 import { StudioModelerViewport } from './StudioModelerViewport';
+import {
+  auditEngineVerification,
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import {
+  auditPartKnowledgeVerification,
+  AutoPartKnowledgeItem,
+} from '../../data/autoPartsKnowledge';
+import {
+  calculateFeedsAndSpeeds,
+  CAM_STOCK_MATERIALS,
+  compileToolingGatedRs274Program,
+  CutterGeometrySpec,
+  evaluateCamToolingGate,
+  generateCamShopCutPacket,
+} from '../../capabilities/camPostProcessor';
 
 interface WorkspaceModuleProps {
   state: PolyForgeStudioState;
@@ -52,26 +71,24 @@ interface WorkspaceModuleProps {
   hardwareCheck: HardwareCheckResult;
   onChangeState: (updater: (prev: PolyForgeStudioState) => PolyForgeStudioState) => void;
   onJumpToBenchFea?: () => void;
+  loadedEngineSpec?: ParametricEngineSpec;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
 }
 
 type WorkspacePanel = 'simulation' | 'cam' | 'quality';
 type SimMode = 'Static Stress' | 'Modal' | 'Thermal';
 type CamStrategy = '2D Adaptive' | 'Pocket' | 'Contour' | 'Drilling' | 'Facing';
 
-interface CamToolDef {
-  id: string;
-  name: string;
+interface CamToolDef extends CutterGeometrySpec {
   type: 'End Mill' | 'Drill';
-  diameterIn: number;
-  flutes: number;
   material: string;
 }
 
 const INITIAL_CAM_TOOLS: CamToolDef[] = [
-  { id: 't1', name: 'T1 · 1/2" 3-Flute Carbide End Mill', type: 'End Mill', diameterIn: 0.5, flutes: 3, material: 'TiAlN Carbide' },
-  { id: 't2', name: 'T2 · 1/4" 4-Flute Flat End Mill', type: 'End Mill', diameterIn: 0.25, flutes: 4, material: 'Uncoated Carbide' },
-  { id: 't3', name: 'T3 · 3/8" Parabolic Twist Drill', type: 'Drill', diameterIn: 0.375, flutes: 2, material: 'Cobalt HSS' },
-  { id: 't4', name: 'T4 · 2.00" 5-Insert Face Mill', type: 'End Mill', diameterIn: 2.0, flutes: 5, material: 'Indexable Carbide' },
+  { id: 't1', name: 'T1 · 1/2" 3-Flute Carbide End Mill', type: 'End Mill', diameterIn: 0.5, flutes: 3, fluteLengthIn: 1.0, stickoutIn: 1.5, substrate: 'Carbide', material: 'TiAlN Carbide' },
+  { id: 't2', name: 'T2 · 1/4" 4-Flute Flat End Mill', type: 'End Mill', diameterIn: 0.25, flutes: 4, fluteLengthIn: 0.75, stickoutIn: 1.125, substrate: 'Carbide', material: 'Uncoated Carbide' },
+  { id: 't3', name: 'T3 · 3/8" Parabolic Twist Drill', type: 'Drill', diameterIn: 0.375, flutes: 2, fluteLengthIn: 1.5, stickoutIn: 2.0, substrate: 'HSS', material: 'Cobalt HSS' },
+  { id: 't4', name: 'T4 · 2.00" 5-Insert Face Mill', type: 'End Mill', diameterIn: 2.0, flutes: 5, fluteLengthIn: 0.4, stickoutIn: 1.25, substrate: 'Carbide', material: 'Indexable Carbide' },
 ];
 
 export function WorkspaceModule({
@@ -80,8 +97,24 @@ export function WorkspaceModule({
   hardwareCheck,
   onChangeState,
   onJumpToBenchFea,
+  loadedEngineSpec,
+  loadedAutoPart = null,
 }: WorkspaceModuleProps) {
+  const effectiveEngine = loadedEngineSpec ?? resolveParametricEngine('SBC 350');
+  const derivedEngine = useMemo(() => computeEngineDerivedSpecs(effectiveEngine), [effectiveEngine]);
+  const engineAudit = useMemo(() => auditEngineVerification(effectiveEngine), [effectiveEngine]);
+  const partAudit = useMemo(
+    () => (loadedAutoPart ? auditPartKnowledgeVerification(loadedAutoPart) : null),
+    [loadedAutoPart],
+  );
   const [activePanel, setActivePanel] = useState<WorkspacePanel>('simulation');
+  const [sceneSubjectOverride, setSceneSubjectOverride] = useState<'auto' | StudioSceneSubject>('auto');
+  const effectiveSceneSubject = resolveStudioPreviewSubject({
+    moduleKind: 'workspace',
+    selectedPartId: state.selectedPartId,
+    activeSpacePartId: state.activeSpacePartId,
+    override: sceneSubjectOverride,
+  });
 
   // Browser Tree state (Bodies, Components, Sketches, Joints, Construction Geometry)
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
@@ -112,8 +145,19 @@ export function WorkspaceModule({
   const [simAirFuelEnabled, setSimAirFuelEnabled] = useState<boolean>(true);
 
   const thermalCoolantSim = useMemo(
-    () => simulateCoolantCircuit({ rpm: simRpm, loadPct: simLoadPct, baseEctF: 192, baseCoolantF: 190 }),
-    [simRpm, simLoadPct],
+    () =>
+      simulateCoolantCircuit({
+        rpm: simRpm,
+        loadPct: simLoadPct,
+        baseEctF: 192,
+        baseCoolantF: 190,
+        displacementCid: derivedEngine.displacementCid,
+        cylinders: effectiveEngine.cylinders,
+        boostPsi: effectiveEngine.boostPsi,
+        redlineRpm: effectiveEngine.redlineRpm,
+        blockMaterial: effectiveEngine.blockMaterial,
+      }),
+    [simRpm, simLoadPct, derivedEngine.displacementCid, effectiveEngine],
   );
   const thermalBearingSim = useMemo(
     () =>
@@ -122,21 +166,29 @@ export function WorkspaceModule({
         loadPct: simLoadPct,
         baseOilTempF: 200,
         baseOilPressurePsi: 45,
+        displacementCid: derivedEngine.displacementCid,
+        boostPsi: effectiveEngine.boostPsi,
+        redlineRpm: effectiveEngine.redlineRpm,
+        compressionRatio: effectiveEngine.compressionRatio,
       }),
-    [simRpm, simLoadPct],
+    [simRpm, simLoadPct, derivedEngine.displacementCid, effectiveEngine],
   );
   const thermalAirFuelSim = useMemo(
     () =>
       simulateAirflowAndFuel({
         rpm: simRpm,
         crankAngleDeg: 0,
-        boostPsi: 6.5,
+        displacementCid: derivedEngine.displacementCid,
+        boostPsi: effectiveEngine.boostPsi,
+        cylinders: effectiveEngine.cylinders,
+        firingOrder: effectiveEngine.firingOrder,
+        redlineRpm: effectiveEngine.redlineRpm,
         vePct: 100,
         afr: 12.0,
         fuelPressurePsi: 45,
         fuelPumpOn: true,
       }),
-    [simRpm],
+    [simRpm, derivedEngine.displacementCid, effectiveEngine],
   );
 
   // CAM state
@@ -148,6 +200,11 @@ export function WorkspaceModule({
   const [camStrategy, setCamStrategy] = useState<CamStrategy>('2D Adaptive');
   const [camTools, setCamTools] = useState<CamToolDef[]>(INITIAL_CAM_TOOLS);
   const [selectedToolId, setSelectedToolId] = useState<string>('t1');
+  const [selectedStockId, setSelectedStockId] = useState<string>(CAM_STOCK_MATERIALS[0].id);
+  const [customFluteLenIn, setCustomFluteLenIn] = useState<number>(1.0);
+  const [customStickoutIn, setCustomStickoutIn] = useState<number>(1.5);
+  const [stockMaterialConfirmed, setStockMaterialConfirmed] = useState<boolean>(false);
+  const [cutterGeometryConfirmed, setCutterGeometryConfirmed] = useState<boolean>(false);
   const [spindleRpm, setSpindleRpm] = useState<number>(6500);
   const [feedRateIpm, setFeedRateIpm] = useState<number>(48);
   const [cutDepthIn, setCutDepthIn] = useState<number>(0.25);
@@ -157,22 +214,61 @@ export function WorkspaceModule({
   const [gcodeStatus, setGcodeStatus] = useState<string>('');
   const camCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const selectedTool = camTools.find((t) => t.id === selectedToolId) ?? camTools[0];
+  const selectedToolBase = camTools.find((t) => t.id === selectedToolId) ?? camTools[0];
+  const selectedTool: CamToolDef = useMemo(
+    () => ({
+      ...selectedToolBase,
+      fluteLengthIn: customFluteLenIn,
+      stickoutIn: customStickoutIn,
+    }),
+    [selectedToolBase, customFluteLenIn, customStickoutIn],
+  );
+  const selectedStock = useMemo(
+    () => CAM_STOCK_MATERIALS.find((m) => m.id === selectedStockId) ?? CAM_STOCK_MATERIALS[0],
+    [selectedStockId],
+  );
+  const camGateResult = useMemo(
+    () =>
+      evaluateCamToolingGate({
+        stockMaterialConfirmed,
+        cutterGeometryConfirmed,
+        calipersVerified: camDimsVerified,
+        engineCanRunCam: engineAudit.canRunCam,
+        partCanReleaseForShop: partAudit ? partAudit.canReleaseForShop : true,
+        cutter: selectedTool,
+        cutDepthIn,
+      }),
+    [
+      stockMaterialConfirmed,
+      cutterGeometryConfirmed,
+      camDimsVerified,
+      engineAudit.canRunCam,
+      partAudit,
+      selectedTool,
+      cutDepthIn,
+    ],
+  );
+  const camAllowed = camGateResult.allowed;
+
   const camSegments = useMemo(
     () => generateCamToolpath(camStrategy, stockX, stockY, selectedTool.diameterIn, cutDepthIn),
     [camStrategy, stockX, stockY, selectedTool.diameterIn, cutDepthIn],
   );
   const gcodeText = useMemo(
     () =>
-      generateGCode({
+      compileToolingGatedRs274Program({
         wcs,
         strategy: camStrategy,
-        toolName: selectedTool.name,
+        stock: selectedStock,
+        stockDimsIn: [stockX, stockY, stockZ],
+        cutter: selectedTool,
         spindleRpm,
         feedRateIpm,
+        cutDepthIn,
         segments: camSegments,
+        gate: camGateResult,
       }),
-    [wcs, camStrategy, selectedTool.name, spindleRpm, feedRateIpm, camSegments],
+    [wcs, camStrategy, selectedStock, stockX, stockY, stockZ, selectedTool, spindleRpm, feedRateIpm, cutDepthIn, camSegments, camGateResult],
   );
 
   // Sync CAM stock dims when custom modeled solid updates
@@ -727,27 +823,50 @@ export function WorkspaceModule({
                     ? `SIMULATION VIEW — ${simMode.toUpperCase()} (${meshDensity} MESH)`
                     : 'AEROSPACE QUALITY INSPECTION VIEW'}
                 </span>
-                {onJumpToBenchFea && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={onJumpToBenchFea}
-                    className="px-2.5 py-1 bg-amber-500/15 border border-amber-400/70 text-amber-200 font-mono text-[11px] rounded-sm hover:bg-amber-500/25 cursor-pointer"
+                    data-testid="workspace-isolation-toggle"
+                    onClick={() =>
+                      setSceneSubjectOverride((prev) => {
+                        if (prev === 'auto') {
+                          return effectiveSceneSubject === 'space-part-only' ? 'full-studio' : 'space-part-only';
+                        }
+                        return 'auto';
+                      })
+                    }
+                    className={`px-2 py-1 border font-mono text-[11px] rounded-sm cursor-pointer ${
+                      effectiveSceneSubject === 'space-part-only'
+                        ? 'border-emerald-400/70 bg-emerald-500/15 text-emerald-200'
+                        : 'border-sky-400/70 bg-sky-500/15 text-sky-200'
+                    }`}
                   >
-                    Tie to 3D Bench FEA STRESS View
+                    {effectiveSceneSubject === 'space-part-only' ? 'Solo Space Part' : 'Full SBC 350 Studio'}
                   </button>
-                )}
+                  {onJumpToBenchFea && (
+                    <button
+                      type="button"
+                      onClick={onJumpToBenchFea}
+                      className="px-2.5 py-1 bg-amber-500/15 border border-amber-400/70 text-amber-200 font-mono text-[11px] rounded-sm hover:bg-amber-500/25 cursor-pointer"
+                    >
+                      Tie to 3D Bench FEA STRESS View
+                    </button>
+                  )}
+                </div>
               </div>
 
               <StudioModelerViewport
                 studioState={state}
                 solidSpecs={solidSpecs}
+                activeEngineSpec={effectiveEngine}
+                sceneSubject={effectiveSceneSubject}
                 viewMode={viewportMode}
                 showThermalFlow={activePanel === 'simulation' && simMode === 'Thermal'}
                 showAirFuelFlow={activePanel === 'simulation' && simMode === 'Thermal' && simAirFuelEnabled}
                 simRpm={simRpm}
                 simLoadPct={simLoadPct}
                 heightClass="h-[460px]"
-                onSelectPart={(id) => onChangeState((prev) => ({ ...prev, selectedPartId: id }))}
+                onSelectPart={(id) => id && onChangeState((prev) => ({ ...prev, selectedPartId: id }))}
               />
 
               {/* Simulation Legend Strip */}
@@ -1178,12 +1297,54 @@ export function WorkspaceModule({
                 </div>
               </div>
 
-              {/* Tool Library + Speeds & Feeds */}
+              {/* Stock Material Selection & Feeds/Speeds Calculator */}
+              <div className="space-y-1.5 font-mono text-[11px]">
+                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <span>STOCK ALLOY SPECIFICATION</span>
+                  <button
+                    type="button"
+                    data-testid="workspace-cam-autocalc-btn"
+                    onClick={() => {
+                      const rec = calculateFeedsAndSpeeds(selectedStock, selectedTool);
+                      setSpindleRpm(rec.recommendedRpm);
+                      setFeedRateIpm(rec.recommendedFeedIpm);
+                      setGcodeStatus(
+                        `Calculated ${rec.recommendedRpm} RPM / ${rec.recommendedFeedIpm} IPM (${rec.sfm} SFM) for ${selectedStock.code}.`,
+                      );
+                    }}
+                    className="text-sky-300 hover:underline cursor-pointer"
+                  >
+                    Auto-Calc SFM/Feed
+                  </button>
+                </div>
+                <select
+                  data-testid="workspace-cam-stock-select"
+                  value={selectedStockId}
+                  onChange={(e) => setSelectedStockId(e.target.value)}
+                  className="w-full bg-[#101721] border border-[#263549] rounded-sm px-2 py-1.5 text-[11px] text-slate-100"
+                >
+                  {CAM_STOCK_MATERIALS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.code} — {m.name} ({m.coolantMode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Tool Library + Cutter Geometry & Speeds & Feeds */}
               <div className="space-y-1.5">
-                <div className="font-mono text-[10px] text-slate-400">TOOL LIBRARY (END MILLS & DRILLS)</div>
+                <div className="font-mono text-[10px] text-slate-400">TOOL LIBRARY &amp; CUTTER GEOMETRY</div>
                 <select
                   value={selectedToolId}
-                  onChange={(e) => setSelectedToolId(e.target.value)}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedToolId(id);
+                    const found = camTools.find((t) => t.id === id);
+                    if (found) {
+                      setCustomFluteLenIn(found.fluteLengthIn);
+                      setCustomStickoutIn(found.stickoutIn);
+                    }
+                  }}
                   className="w-full bg-[#101721] border border-[#263549] rounded-sm px-2 py-1.5 font-mono text-[11px] text-slate-100"
                 >
                   {camTools.map((t) => (
@@ -1192,6 +1353,30 @@ export function WorkspaceModule({
                     </option>
                   ))}
                 </select>
+                <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-400">FLUTE LOC (IN)</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.1}
+                      value={customFluteLenIn}
+                      onChange={(e) => setCustomFluteLenIn(Math.max(0.1, Number(e.target.value) || 0.1))}
+                      className="w-full bg-[#101721] border border-[#263549] rounded-sm px-2 py-1 text-slate-100"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-slate-400">STICKOUT (IN)</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.25}
+                      value={customStickoutIn}
+                      onChange={(e) => setCustomStickoutIn(Math.max(0.25, Number(e.target.value) || 0.25))}
+                      className="w-full bg-[#101721] border border-[#263549] rounded-sm px-2 py-1 text-slate-100"
+                    />
+                  </label>
+                </div>
                 <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px]">
                   <label className="space-y-0.5">
                     <span className="text-[10px] text-slate-400">RPM</span>
@@ -1235,6 +1420,9 @@ export function WorkspaceModule({
                         type: 'End Mill',
                         diameterIn: 0.1875,
                         flutes: 4,
+                        fluteLengthIn: 0.625,
+                        stickoutIn: 1.0,
+                        substrate: 'Carbide',
                         material: 'Carbide',
                       },
                     ])
@@ -1245,13 +1433,70 @@ export function WorkspaceModule({
                 </button>
               </div>
 
-              {/* G-Code Export & Machine Safety + Unverified Dimension Gate */}
+              {/* Tooling-Gated RS-274 Export & Unverified Dimension Gate */}
               <div className="p-2.5 bg-[#101721] border border-amber-500/40 rounded-sm space-y-2">
-                <div className="font-mono text-[10px] text-rose-300 font-semibold">
-                  {camDimsVerified
-                    ? 'Caliper sign-off confirmed — Verify on the machine before running.'
-                    : 'No CAM and no Release-for-Shop while any dimension is unverified.'}
+                <div className={`font-mono text-[10px] font-semibold ${camAllowed ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {camAllowed
+                    ? `Tooling, stock & caliper gate PASSED for ${effectiveEngine.name} — Verify on machine before running.`
+                    : `RS-274 G-CODE LOCKED (${camGateResult.blockingReasons.length} gate requirement(s) open)`}
                 </div>
+                {(!engineAudit.canRunCam || (partAudit && !partAudit.canReleaseForShop) || !camAllowed) && (
+                  <div
+                    data-testid="workspace-cam-unmapped-blockers"
+                    className="p-2 bg-rose-950/35 border border-rose-500/60 rounded-sm font-mono text-[10px] text-rose-200 space-y-1"
+                  >
+                    <div className="font-bold text-rose-300">
+                      TOOLING &amp; UNMAPPED CAM GATE BLOCKERS
+                    </div>
+                    {camGateResult.blockingReasons.map((reason) => (
+                      <div key={reason}>• {reason}</div>
+                    ))}
+                    {!engineAudit.canRunCam && (
+                      <div>
+                        Engine ({effectiveEngine.id}):{' '}
+                        {engineAudit.unmappedFields.map((u) => `${u.label} [${u.status}]`).join(', ')}
+                      </div>
+                    )}
+                    {partAudit && !partAudit.canReleaseForShop && loadedAutoPart && (
+                      <div>
+                        Part ({loadedAutoPart.partNumber}):{' '}
+                        {partAudit.unmappedSpecs.map((u) => `${u.label} [UNMAPPED]`).join(', ')}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {camGateResult.warnings.length > 0 && (
+                  <div className="p-1.5 bg-amber-950/30 border border-amber-500/40 rounded-sm font-mono text-[10px] text-amber-300">
+                    {camGateResult.warnings.join(' · ')}
+                  </div>
+                )}
+
+                <label className="flex items-start gap-2 font-mono text-[10px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="workspace-cam-stock-confirm"
+                    checked={stockMaterialConfirmed}
+                    onChange={(e) => setStockMaterialConfirmed(e.target.checked)}
+                    className="mt-0.5 accent-emerald-400"
+                  />
+                  <span>
+                    Confirm stock material ({selectedStock.code}) &amp; block envelope ({stockX.toFixed(2)}×{stockY.toFixed(2)}×{stockZ.toFixed(2)}&quot;) clamped in {wcs}.
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2 font-mono text-[10px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="workspace-cam-cutter-confirm"
+                    checked={cutterGeometryConfirmed}
+                    onChange={(e) => setCutterGeometryConfirmed(e.target.checked)}
+                    className="mt-0.5 accent-emerald-400"
+                  />
+                  <span>
+                    Confirm cutter Ø{selectedTool.diameterIn.toFixed(4)}&quot; ({selectedTool.flutes}F, LOC {selectedTool.fluteLengthIn.toFixed(2)}&quot;, stickout {selectedTool.stickoutIn.toFixed(2)}&quot;, L/D {camGateResult.stickoutRatio}:1).
+                  </span>
+                </label>
+
                 <label className="flex items-start gap-2 font-mono text-[10px] text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1264,37 +1509,71 @@ export function WorkspaceModule({
                     Confirm all stock, hole &amp; bore dimensions were verified with physical calipers (not photo/QF-* placeholders).
                   </span>
                 </label>
-                <div className="font-mono text-[10px] text-amber-300 font-semibold">
-                  Verify on the machine before running.
-                </div>
+
                 <pre className="max-h-28 overflow-y-auto bg-[#090d12] p-2 rounded-sm font-mono text-[10px] text-emerald-300 leading-tight">
-                  {camDimsVerified
-                    ? gcodeText.split('\n').slice(0, 12).join('\n')
-                    : `; CAM LOCKED — No CAM and no Release-for-Shop while any dimension is unverified.\n; Verify on the machine before running.\n${gcodeText.split('\n').slice(0, 6).join('\n')}`}
+                  {gcodeText.split('\n').slice(0, 14).join('\n')}
                 </pre>
-                <button
-                  type="button"
-                  disabled={!camDimsVerified}
-                  data-testid="workspace-export-gcode-btn"
-                  onClick={() => {
-                    triggerTextFileDownload(
-                      `polyforge_${camStrategy.toLowerCase().replace(/\s+/g, '_')}.nc`,
-                      gcodeText,
-                      'text/plain',
-                    );
-                    setGcodeStatus('Exported .NC G-code — Verify on the machine before running.');
-                  }}
-                  className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 font-mono text-xs font-bold rounded-sm ${
-                    camDimsVerified
-                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                      : 'bg-[#161f2b] border border-[#2a394e] text-slate-500 cursor-not-allowed'
-                  }`}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {camDimsVerified
-                    ? 'Export G-Code (.NC) — Verify on the machine before running.'
-                    : 'CAM Locked (Unverified Dimensions) — Verify Calipers First'}
-                </button>
+
+                <div className="grid grid-cols-1 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!camAllowed}
+                    data-testid="workspace-export-gcode-btn"
+                    onClick={() => {
+                      triggerTextFileDownload(
+                        `polyforge_${camStrategy.toLowerCase().replace(/\s+/g, '_')}.nc`,
+                        gcodeText,
+                        'text/plain',
+                      );
+                      setGcodeStatus('Exported RS-274 .NC G-code — Verify on the machine before running.');
+                    }}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 font-mono text-xs font-bold rounded-sm ${
+                      camAllowed
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                        : 'bg-[#161f2b] border border-[#2a394e] text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {camAllowed
+                      ? 'Export RS-274 G-Code (.NC)'
+                      : 'RS-274 Locked — Confirm Tooling, Stock & Calipers'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!camAllowed}
+                    data-testid="workspace-export-cut-packet-btn"
+                    onClick={() => {
+                      const pkt = generateCamShopCutPacket({
+                        engineName: effectiveEngine.name,
+                        revision: 'REV B',
+                        wcs,
+                        strategy: camStrategy,
+                        stock: selectedStock,
+                        stockDimsIn: [stockX, stockY, stockZ],
+                        cutter: selectedTool,
+                        spindleRpm,
+                        feedRateIpm,
+                        cutDepthIn,
+                        rs274Program: gcodeText,
+                        gate: camGateResult,
+                      });
+                      triggerTextFileDownload(
+                        `${effectiveEngine.id.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-shop-cut-packet.json`,
+                        pkt,
+                        'application/json',
+                      );
+                      setGcodeStatus('Exported Shop Cut Build Packet (.json) with RS-274 + MFG routing.');
+                    }}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 font-mono text-[11px] font-semibold rounded-sm border ${
+                      camAllowed
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer'
+                        : 'bg-[#121923] border-[#243244] text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Shop Cut Build Packet (.json)
+                  </button>
+                </div>
                 {gcodeStatus && <div className="font-mono text-[10px] text-emerald-300">{gcodeStatus}</div>}
               </div>
             </>

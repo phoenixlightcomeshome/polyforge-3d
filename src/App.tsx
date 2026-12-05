@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderKanban, FolderOpen, Save } from 'lucide-react';
+import { Cpu, FolderKanban, FolderOpen, Layers, Save } from 'lucide-react';
 import {
   DEFAULT_TUNE_PARAMS,
   EngineViewMode,
@@ -31,6 +31,8 @@ import { PolyForgeStudioTab } from './components/tabs/PolyForgeStudioTab';
 import { AerospaceStudioTab } from './components/tabs/AerospaceStudioTab';
 import { DrawingRoomView } from './components/tabs/DrawingRoomView';
 import { BuildsLibraryView, SavedBuildRecord } from './components/tabs/BuildsLibraryView';
+import { LibraryMatrixView } from './components/tabs/LibraryMatrixView';
+import { LivingStageView } from './components/tabs/LivingStageView';
 import {
   HardwareCheckResult,
   PolyForgeStudioState,
@@ -41,6 +43,18 @@ import {
   createInitialStudioState,
 } from './utils/studioEngine';
 import { probeBrowserHardware } from './components/studio/HardwareCapabilitiesPanel';
+import {
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from './data/parametricEngines';
+import {
+  AUTO_PARTS_KNOWLEDGE,
+  AutoPartKnowledgeItem,
+} from './data/autoPartsKnowledge';
+import {
+  Uploaded3dFileAsset,
+  UploadedImageAsset,
+} from './data/sharedAssets';
 
 export interface SharedPowertrainConfig {
   layout: PowertrainLayoutType;
@@ -104,8 +118,28 @@ function GoldPhoenixEmblem() {
   );
 }
 
+const VALID_DIRECT_TABS: ReadonlySet<string> = new Set([
+  ...WORKBENCH_TABS.map((t) => t.id),
+  'drawing-room',
+  'builds',
+  'library-matrix',
+  'living-stage',
+]);
+
+function resolveInitialTab(): TabId {
+  try {
+    const param = new URLSearchParams(window.location.search).get('tab');
+    if (param && VALID_DIRECT_TABS.has(param)) {
+      return param as TabId;
+    }
+  } catch {
+    // Ignore URL parsing errors
+  }
+  return 'bench';
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabId>('bench');
+  const [activeTab, setActiveTab] = useState<TabId>(resolveInitialTab);
   const [benchSelectedPartId, setBenchSelectedPartId] = useState<string | null>(null);
   const [selectedRoomSheet, setSelectedRoomSheet] = useState<string>('SHT-01');
   const [appliedUpgradeIds, setAppliedUpgradeIds] = useState<string[]>([]);
@@ -129,7 +163,26 @@ export default function App() {
   const [buildFlash, setBuildFlash] = useState<string | null>(null);
   const [forcedBenchView, setForcedBenchView] = useState<{ mode: EngineViewMode; seq: number } | null>(null);
   const [forcedAssemblyStep, setForcedAssemblyStep] = useState<{ stepIndex: number; seq: number } | null>(null);
+  const [loadedEngineSpec, setLoadedEngineSpec] = useState<ParametricEngineSpec>(() =>
+    resolveParametricEngine('SBC 350'),
+  );
+  const [loadedAutoPartId, setLoadedAutoPartId] = useState<string | null>(null);
+  const [uploadedImages, setUploadedImages] = useState<UploadedImageAsset[]>([]);
+  const [activeReferenceImageId, setActiveReferenceImageId] = useState<string | null>(null);
+  const [activePartPhotoId, setActivePartPhotoId] = useState<string | null>(null);
+  const [activeTextureImageId, setActiveTextureImageId] = useState<string | null>(null);
+  const [activeBackdropImageId, setActiveBackdropImageId] = useState<string | null>(null);
+  const [uploaded3dFiles, setUploaded3dFiles] = useState<Uploaded3dFileAsset[]>([]);
+  const [active3dFileId, setActive3dFileId] = useState<string | null>(null);
   const [faultMode, setFaultMode] = useState<FailureFaultMode>('Nominal');
+
+  const loadedAutoPart = useMemo<AutoPartKnowledgeItem | null>(
+    () =>
+      loadedAutoPartId
+        ? AUTO_PARTS_KNOWLEDGE.find((p) => p.id === loadedAutoPartId) ?? null
+        : null,
+    [loadedAutoPartId],
+  );
 
   // Unified shared PolyForge + Aerospace Studio state
   const [studioModule, setStudioModule] = useState<StudioModuleId>('modeler');
@@ -254,9 +307,72 @@ export default function App() {
     window.scrollTo({ top: 0 });
   };
 
+  const syncSelectEngine = useCallback((idOrSpec: string | ParametricEngineSpec) => {
+    const resolved = resolveParametricEngine(idOrSpec);
+    setLoadedEngineSpec(resolved);
+    setCatalogEngineId(resolved.id);
+    const mappedLayout: PowertrainLayoutType =
+      resolved.cylinders >= 12
+        ? 'V12'
+        : resolved.cylinders === 10
+          ? 'V10'
+          : resolved.cylinders <= 6
+            ? 'V6'
+            : 'V8';
+    setPowertrainConfig({
+      layout: mappedLayout,
+      boreIn: resolved.boreIn,
+      strokeIn: resolved.strokeIn,
+      bankAngleDeg: resolved.bankAngleDeg,
+      firingOrder: resolved.firingOrder,
+    });
+  }, []);
+
+  const handleSelectAutoPart = useCallback((part: AutoPartKnowledgeItem | null) => {
+    setLoadedAutoPartId(part ? part.id : null);
+    if (part) {
+      setBuildFlash(`Loaded ${part.system} part: ${part.name}`);
+    }
+  }, []);
+
+  const handleUploadImage = useCallback((asset: UploadedImageAsset) => {
+    setUploadedImages((prev) => [asset, ...prev]);
+    if (asset.category === 'texture') {
+      setActiveTextureImageId(asset.id);
+    } else if (asset.category === 'backdrop') {
+      setActiveBackdropImageId(asset.id);
+    } else if (asset.category === 'part-photo') {
+      setActivePartPhotoId(asset.id);
+      setActiveReferenceImageId((prev) => prev ?? asset.id);
+    } else {
+      setActiveReferenceImageId(asset.id);
+      setActivePartPhotoId((prev) => prev ?? asset.id);
+    }
+    setBuildFlash(`Uploaded image "${asset.name}" (${asset.category})`);
+  }, []);
+
+  const handleRemoveImage = useCallback((id: string) => {
+    setUploadedImages((prev) => prev.filter((img) => img.id !== id));
+    setActiveReferenceImageId((prev) => (prev === id ? null : prev));
+    setActivePartPhotoId((prev) => (prev === id ? null : prev));
+    setActiveTextureImageId((prev) => (prev === id ? null : prev));
+    setActiveBackdropImageId((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const handleUpload3dFile = useCallback((file: Uploaded3dFileAsset) => {
+    setUploaded3dFiles((prev) => [file, ...prev]);
+    setActive3dFileId(file.id);
+    setBuildFlash(`Uploaded 3D/Asset file "${file.name}"`);
+  }, []);
+
+  const handleRemove3dFile = useCallback((id: string) => {
+    setUploaded3dFiles((prev) => prev.filter((f) => f.id !== id));
+    setActive3dFileId((prev) => (prev === id ? null : prev));
+  }, []);
+
   const handleLoadCatalogIn3d = useCallback(
     (engineId: string, transPairing?: string, vehicleLabel?: string) => {
-      setCatalogEngineId(engineId);
+      syncSelectEngine(engineId);
       if (transPairing) {
         const matchedGb = GEARBOX_CONFIGS.find(
           (g) =>
@@ -274,15 +390,19 @@ export default function App() {
       setActiveTab('bench');
       window.scrollTo({ top: 0 });
     },
-    [],
+    [syncSelectEngine],
   );
 
-  const handleLoadEngineIn3d = useCallback((engineId: string) => {
-    setCatalogEngineId(engineId);
-    setBuildFlash(`Loaded Powertrain ${engineId} into 3D Bench`);
-    setActiveTab('bench');
-    window.scrollTo({ top: 0 });
-  }, []);
+  const handleLoadEngineIn3d = useCallback(
+    (idOrSpec: string | ParametricEngineSpec) => {
+      syncSelectEngine(idOrSpec);
+      const label = typeof idOrSpec === 'string' ? idOrSpec : idOrSpec.name;
+      setBuildFlash(`Loaded Powertrain ${label} into 3D Bench`);
+      setActiveTab('bench');
+      window.scrollTo({ top: 0 });
+    },
+    [syncSelectEngine],
+  );
 
   const handleLoadGearboxIn3d = useCallback((gearboxId: string) => {
     setLoadedGearbox3dId(gearboxId);
@@ -307,7 +427,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#090d12] text-slate-100">
       {/* Always-Visible Top Engineering Header */}
       <header className="sticky top-0 z-30 border-b border-[#243244] bg-[#0b1017]">
-        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 h-12 flex items-center justify-between gap-4">
+        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 min-h-12 py-1.5 flex flex-wrap items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <GoldPhoenixEmblem />
             <h1 className="font-display text-sm sm:text-base font-bold tracking-wider text-sky-300 truncate">
@@ -316,12 +436,12 @@ export default function App() {
             <span className="text-slate-600 hidden sm:inline" aria-hidden="true">
               /
             </span>
-            <span className="hidden md:inline font-mono text-xs text-slate-300 truncate">
+            <span className="hidden lg:inline font-mono text-xs text-slate-300 truncate">
               SBC 350 REV B PROTOTYPE WORKBENCH &amp; STUDIO
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
             {buildFlash && (
               <span
                 data-testid="build-flash-status"
@@ -330,6 +450,40 @@ export default function App() {
                 {buildFlash}
               </span>
             )}
+            <button
+              type="button"
+              data-testid="nav-library-matrix-btn"
+              onClick={() => {
+                setActiveTab('library-matrix');
+                window.scrollTo({ top: 0 });
+              }}
+              aria-pressed={activeTab === 'library-matrix'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-xs rounded-sm border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'library-matrix'
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                  : 'bg-[#101721] border-[#263549] text-slate-200 hover:border-sky-500/60'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Library Matrix
+            </button>
+            <button
+              type="button"
+              data-testid="nav-living-stage-btn"
+              onClick={() => {
+                setActiveTab('living-stage');
+                window.scrollTo({ top: 0 });
+              }}
+              aria-pressed={activeTab === 'living-stage'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 font-mono text-xs rounded-sm border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'living-stage'
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                  : 'bg-[#101721] border-[#263549] text-slate-200 hover:border-sky-500/60'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              Living Stage
+            </button>
             <button
               type="button"
               onClick={handleQuickSaveBuild}
@@ -406,7 +560,16 @@ export default function App() {
         {activeTab === 'bench' && (
           <BenchTab
             selectedEngineId={catalogEngineId}
-            onSelectEngine={setCatalogEngineId}
+            onSelectEngine={syncSelectEngine}
+            loadedEngineSpec={loadedEngineSpec}
+            onSelectEngineSpec={syncSelectEngine}
+            loadedAutoPart={loadedAutoPart}
+            onSelectAutoPart={handleSelectAutoPart}
+            uploadedImages={uploadedImages}
+            onUploadImage={handleUploadImage}
+            onRemoveImage={handleRemoveImage}
+            activePartPhotoId={activePartPhotoId}
+            onSelectPartPhoto={setActivePartPhotoId}
             loadedGearboxId={loadedGearbox3dId}
             powertrainConfig={powertrainConfig}
             onLiveTelemetrySync={handleLiveSync}
@@ -420,11 +583,31 @@ export default function App() {
             onOpenBuildsCompare={() => setActiveTab('builds')}
           />
         )}
-        {activeTab === 'calibrate' && <CalibrateTab />}
-        {activeTab === 'sketch' && <SketchBuildTab />}
+        {activeTab === 'calibrate' && (
+          <CalibrateTab
+            loadedEngineSpec={loadedEngineSpec}
+            uploadedImages={uploadedImages}
+            activeReferenceImageId={activeReferenceImageId}
+            onUploadImage={handleUploadImage}
+            onSelectReferenceImage={setActiveReferenceImageId}
+            onRemoveImage={handleRemoveImage}
+          />
+        )}
+        {activeTab === 'sketch' && (
+          <SketchBuildTab
+            uploadedImages={uploadedImages}
+            activeReferenceImageId={activeReferenceImageId}
+            onUploadImage={handleUploadImage}
+            onSelectReferenceImage={setActiveReferenceImageId}
+            onRemoveImage={handleRemoveImage}
+          />
+        )}
         {activeTab === 'parts-matrix' && (
           <PartsMatrixTab
             selectedEngineId={catalogEngineId}
+            loadedEngineSpec={loadedEngineSpec}
+            loadedAutoPart={loadedAutoPart}
+            onSelectAutoPart={handleSelectAutoPart}
             onLoadCatalogIn3d={handleLoadCatalogIn3d}
             onJumpToBenchPart={handleJumpToBenchPart}
             onJumpToAssemblyStep={handleJumpToAssemblyStep}
@@ -433,7 +616,9 @@ export default function App() {
         {activeTab === 'drawing-sheet' && (
           <DrawingSheetTab
             selectedEngineId={catalogEngineId}
-            onSelectEngine={setCatalogEngineId}
+            onSelectEngine={syncSelectEngine}
+            loadedEngineSpec={loadedEngineSpec}
+            loadedAutoPart={loadedAutoPart}
             onJumpToBenchPart={handleJumpToBenchPart}
             studioState={studioState}
             solidSpecs={solidSpecs}
@@ -441,6 +626,8 @@ export default function App() {
         )}
         {activeTab === 'drawings' && (
           <DrawingsTab
+            loadedEngineSpec={loadedEngineSpec}
+            loadedAutoPart={loadedAutoPart}
             onOpenSheet={setActiveTab}
             onOpenDrawingRoom={handleOpenDrawingRoom}
           />
@@ -452,17 +639,27 @@ export default function App() {
             onBackToRegister={() => setActiveTab('drawings')}
             onJumpToBenchPart={handleJumpToBenchPart}
             selectedEngineId={catalogEngineId}
+            loadedEngineSpec={loadedEngineSpec}
+            loadedAutoPart={loadedAutoPart}
+            uploadedImages={uploadedImages}
+            activeReferenceImageId={activeReferenceImageId}
             studioState={studioState}
             solidSpecs={solidSpecs}
           />
         )}
-        {activeTab === 'mfg-matrix' && <MfgMatrixTab />}
+        {activeTab === 'mfg-matrix' && (
+          <MfgMatrixTab
+            loadedEngineSpec={loadedEngineSpec}
+            loadedAutoPart={loadedAutoPart}
+          />
+        )}
         {activeTab === 'tune' && (
           <TuneTab
             tune={tuneParams}
             onChangeTune={setTuneParams}
             faultMode={faultMode}
             onChangeFaultMode={setFaultMode}
+            loadedEngineSpec={loadedEngineSpec}
             onQuickSaveBuild={handleQuickSaveBuild}
             onOpenBuildsCompare={() => setActiveTab('builds')}
             savedBuildsCount={savedBuilds.length}
@@ -471,7 +668,9 @@ export default function App() {
         {activeTab === 'engine-config' && (
           <EngineConfigTab
             selectedEngineId={catalogEngineId}
-            onSelectEngine={setCatalogEngineId}
+            onSelectEngine={syncSelectEngine}
+            loadedEngineSpec={loadedEngineSpec}
+            onSelectEngineSpec={syncSelectEngine}
             powertrainConfig={powertrainConfig}
             onChangePowertrainConfig={setPowertrainConfig}
             loadedGearboxId={loadedGearbox3dId}
@@ -489,6 +688,7 @@ export default function App() {
           <ModifyTab
             appliedUpgradeIds={appliedUpgradeIds}
             onApplyUpgrades={setAppliedUpgradeIds}
+            loadedEngineSpec={loadedEngineSpec}
           />
         )}
         {activeTab === 'drivetrain' && (
@@ -496,6 +696,7 @@ export default function App() {
             powertrainConfig={powertrainConfig}
             onChangePowertrainConfig={setPowertrainConfig}
             selectedEngineId={catalogEngineId}
+            loadedEngineSpec={loadedEngineSpec}
             loadedGearboxId={loadedGearbox3dId}
             onLoadEngineIn3d={handleLoadEngineIn3d}
             onLoadGearboxIn3d={handleLoadGearboxIn3d}
@@ -507,7 +708,11 @@ export default function App() {
           <AeroMatrixTab
             selectedEngineId={catalogEngineId}
             selectedTransmissionId={catalogTransmissionId}
-            onSelectEngine={setCatalogEngineId}
+            loadedEngineSpec={loadedEngineSpec}
+            onSelectEngine={syncSelectEngine}
+            onSelectEngineSpec={syncSelectEngine}
+            loadedAutoPart={loadedAutoPart}
+            onSelectAutoPart={handleSelectAutoPart}
             onSelectTransmission={(trId) => {
               setCatalogTransmissionId(trId);
               setLoadedGearbox3dId(trId);
@@ -526,6 +731,21 @@ export default function App() {
             onChangeStudioState={setStudioState}
             onRefreshHardware={() => setHardwareCheck(probeBrowserHardware())}
             onJumpToBenchFea={handleJumpToBenchFea}
+            loadedEngineSpec={loadedEngineSpec}
+            onLoadCustomEngineSpec={syncSelectEngine}
+            loadedAutoPart={loadedAutoPart}
+            uploadedImages={uploadedImages}
+            onUploadImage={handleUploadImage}
+            onRemoveImage={handleRemoveImage}
+            activeTextureImageId={activeTextureImageId}
+            onSelectTextureImage={setActiveTextureImageId}
+            activeBackdropImageId={activeBackdropImageId}
+            onSelectBackdropImage={setActiveBackdropImageId}
+            uploaded3dFiles={uploaded3dFiles}
+            active3dFileId={active3dFileId}
+            onUpload3dFile={handleUpload3dFile}
+            onSelect3dFile={setActive3dFileId}
+            onRemove3dFile={handleRemove3dFile}
           />
         )}
         {activeTab === 'aerospace-studio' && (
@@ -535,8 +755,9 @@ export default function App() {
             hardwareCheck={hardwareCheck}
             onChangeStudioState={setStudioState}
             selectedEngineId={catalogEngineId}
+            loadedEngineSpec={loadedEngineSpec}
             selectedTransmissionId={catalogTransmissionId}
-            onSelectEngine={setCatalogEngineId}
+            onSelectEngine={syncSelectEngine}
             onSelectTransmission={setCatalogTransmissionId}
             onJumpToStudioModule={handleJumpToStudioModule}
           />
@@ -546,11 +767,28 @@ export default function App() {
             builds={savedBuilds}
             currentSpec={appliedSpec}
             appliedUpgradeIds={appliedUpgradeIds}
+            loadedEngineSpec={loadedEngineSpec}
             onCreateBuild={handleCreateBuild}
             onQuickSaveBuild={handleQuickSaveBuild}
             onLoadBuild={handleLoadBuild}
             onDeleteBuild={handleDeleteBuild}
             onImportBuilds={handleImportBuilds}
+          />
+        )}
+        {activeTab === 'library-matrix' && (
+          <LibraryMatrixView
+            onJumpToTab={(tab) => {
+              setActiveTab(tab);
+              window.scrollTo({ top: 0 });
+            }}
+          />
+        )}
+        {activeTab === 'living-stage' && (
+          <LivingStageView
+            onOpenLibraryMatrix={() => {
+              setActiveTab('library-matrix');
+              window.scrollTo({ top: 0 });
+            }}
           />
         )}
       </main>

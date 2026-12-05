@@ -1,14 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ENGINE_ANCHOR_PROFILES,
   calculateCrankKinematics,
+  calculateCrankKinematicsForAnchor,
   calculateGasketMetrics,
   applyUpgradesToSpec,
+  applyUpgradesToAnchor,
   evaluateTuneState,
+  evaluateTuneStateForAnchor,
   computeDrivetrainTorque,
   evaluateToleranceFitCheck,
   calculateCircularFlangeBoltPattern,
   evaluateSelfChecks,
+  auditSbc350AnchorConsistency,
 } from './engineMath';
 import {
   generateGasketAsciiStl,
@@ -31,6 +36,7 @@ import {
   MANIFOLD_SEQUENCE_16,
   CAMLESS_HEAD_CALLOUTS,
   ENGINE_3D_PROFILES,
+  ENGINE_CATALOG,
 } from '../data/sbc350Data';
 
 test('crank kinematics reaches TDC at 0 deg and BDC at 180 deg with rod ratio 1.48', () => {
@@ -41,7 +47,6 @@ test('crank kinematics reaches TDC at 0 deg and BDC at 180 deg with rod ratio 1.
   assert.equal(tdc.rodRatioFlag, true);
   assert.equal(tdc.activeFiringCylinder, 1);
   assert.equal(tdc.camAngleDeg, 0);
-
   const bdc = calculateCrankKinematics(180, 2000, 3.48, 5.15);
   assert.equal(Number(bdc.pistonHeightIn.toFixed(2)), 0);
   assert.equal(bdc.activeFiringCylinder, 4);
@@ -68,7 +73,6 @@ test('modify upgrades accumulate cost, HP, torque, and compression accurately', 
   assert.equal(base.horsepower, 275);
   assert.equal(base.torqueLbFt, 325.4);
   assert.equal(base.totalUpgradeCost, 0);
-
   const boosted = applyUpgradesToSpec(['cam', 'headers'], MODIFY_UPGRADES);
   assert.equal(boosted.totalUpgradeCost, 485 + 680);
   assert.equal(boosted.horsepower, 275 + 38 + 24);
@@ -79,7 +83,6 @@ test('drivetrain dataset has 28 patterns with exactly 3 OVER RATED TORQUE includ
   assert.equal(DRIVETRAIN_PATTERNS.length, 28);
   const flagged = DRIVETRAIN_PATTERNS.filter((r) => r.overRatedTorque);
   assert.equal(flagged.length, 3);
-
   const targetRow = DRIVETRAIN_PATTERNS.find(
     (r) =>
       r.vehicleClass === '4X4' &&
@@ -90,7 +93,6 @@ test('drivetrain dataset has 28 patterns with exactly 3 OVER RATED TORQUE includ
   assert.equal(targetRow.computedTorqueLbFt, 1350.0);
   assert.equal(targetRow.ratedLimitLbFt, 1350);
   assert.equal(targetRow.overRatedTorque, true);
-
   const recalc = computeDrivetrainTorque(325.4, 4.03, 1.029464, 1350);
   assert.equal(recalc.computedTorqueLbFt, 1350.0);
   assert.equal(recalc.overRatedTorque, true);
@@ -120,7 +122,6 @@ test('tolerance fit-check tool classifies and validates fit tolerances', () => {
   assert.equal(passRes.valid, true);
   assert.equal(passRes.passesAppChecks, true);
   assert.match(passRes.fitClass, /Precision CNC Running Fit/);
-
   const failRes = evaluateToleranceFitCheck(0.75, 0.05);
   assert.equal(failRes.valid, true);
   assert.equal(failRes.passesAppChecks, false);
@@ -161,11 +162,9 @@ test("Ray's verified baseline, manifold fit 12.763277 apex, AeroForge packet cou
   assert.equal(AEROFORGE_LESSONS_12.length, 12);
   assert.equal(ENGINE_BLOCK_7_TABS.length, 7);
   assert.equal(MANIFOLD_SEQUENCE_16.length, 16);
-
   const bolt = calculateCircularFlangeBoltPattern(4.0, 6);
   assert.equal(bolt.scope, 'CIRCULAR_FLANGE_ONLY');
   assert.equal(bolt.points.length, 6);
-
   const checks = evaluateSelfChecks({
     camAngleSampleCrank90: calculateCrankKinematics(90, 2000).camAngleDeg,
     deckApexHeightIn: MANIFOLD_FIT_DATA.derivedDeckApexIn,
@@ -176,7 +175,6 @@ test("Ray's verified baseline, manifold fit 12.763277 apex, AeroForge packet cou
   });
   assert.equal(checks.filter((c) => c.status === 'PASS').length, 5);
   assert.equal(checks.find((c) => c.id === 'sc-unmeasured')?.status, 'UNVERIFIED');
-
   assert.equal(CAMLESS_HEAD_CALLOUTS.length, 13);
   const calloutLabels = CAMLESS_HEAD_CALLOUTS.map((c) => c.label);
   assert.ok(calloutLabels.includes('EFI injector rail'));
@@ -189,4 +187,39 @@ test("Ray's verified baseline, manifold fit 12.763277 apex, AeroForge packet cou
   assert.ok(pocketGasket.volumeIn3 < 17.66);
 });
 
-
+test('explicit anchor separation keeps Verified Baseline (385/414, 5.700" rod) distinct from Rev B (275/325.4, 5.15" rod)', () => {
+  const locked = ENGINE_ANCHOR_PROFILES['verified-baseline'];
+  const revB = ENGINE_ANCHOR_PROFILES['rev-b-prototype'];
+  assert.equal(locked.horsepower, 385);
+  assert.equal(locked.torqueLbFt, 414);
+  assert.equal(locked.rodLengthIn, 5.7);
+  assert.equal(locked.compressionRatio, null);
+  assert.equal(revB.horsepower, 275);
+  assert.equal(revB.torqueLbFt, 325.4);
+  assert.equal(revB.rodLengthIn, 5.15);
+  const kinLocked = calculateCrankKinematicsForAnchor(90, 3800, 'verified-baseline');
+  assert.equal(kinLocked.rodLengthIn, 5.7);
+  assert.equal(kinLocked.rodRatio, 1.64);
+  assert.equal(kinLocked.rodRatioFlag, false);
+  const kinRevB = calculateCrankKinematicsForAnchor(90, 3700, 'rev-b-prototype');
+  assert.equal(kinRevB.rodLengthIn, 5.15);
+  assert.equal(kinRevB.rodRatio, 1.48);
+  assert.equal(kinRevB.rodRatioFlag, true);
+  const unmodLocked = applyUpgradesToAnchor('verified-baseline', [], MODIFY_UPGRADES);
+  assert.equal(unmodLocked.horsepower, 385);
+  assert.equal(unmodLocked.torqueLbFt, 414);
+  assert.equal(unmodLocked.provenance, 'SOURCED');
+  assert.equal(unmodLocked.compressionRatio, null);
+  const boostedLocked = applyUpgradesToAnchor('verified-baseline', ['cam'], MODIFY_UPGRADES);
+  assert.equal(boostedLocked.horsepower, 385 + 38);
+  assert.equal(boostedLocked.provenance, 'CONCEPT');
+  const tuneLocked = evaluateTuneStateForAnchor('verified-baseline', DEFAULT_TUNE_PARAMS);
+  assert.equal(tuneLocked.anchorId, 'verified-baseline');
+  assert.equal(tuneLocked.provenance, 'CONCEPT');
+  const audit = auditSbc350AnchorConsistency({
+    catalogEntries: ENGINE_CATALOG,
+    aeroforgeEngines: AEROFORGE_ENGINES_12,
+  });
+  assert.ok(audit.findings.some((f) => f.code === 'AEROFORGE_REVB_LABEL_MISMATCH'));
+  assert.ok(audit.findings.some((f) => f.code === 'CATALOG_REVB_SEPARATION_ACTIVE'));
+});

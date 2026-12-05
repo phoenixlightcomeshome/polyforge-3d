@@ -60,6 +60,10 @@ import {
   generateGasketAsciiStl,
   triggerTextFileDownload,
 } from '../../utils/exportGenerators';
+import {
+  auditEngineVerification,
+  ParametricEngineSpec,
+} from '../../data/parametricEngines';
 import { StudioCameraPreset, StudioModelerViewport } from '../studio/StudioModelerViewport';
 import { PhoenixCameraView, PhoenixHoverViewport } from '../three/PhoenixHoverViewport';
 import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
@@ -70,6 +74,7 @@ interface AerospaceStudioTabProps {
   hardwareCheck: HardwareCheckResult;
   onChangeStudioState: (updater: (prev: PolyForgeStudioState) => PolyForgeStudioState) => void;
   selectedEngineId: string;
+  loadedEngineSpec?: ParametricEngineSpec;
   selectedTransmissionId: string;
   onSelectEngine: (id: string) => void;
   onSelectTransmission: (id: string) => void;
@@ -141,6 +146,7 @@ export function AerospaceStudioTab({
   hardwareCheck,
   onChangeStudioState,
   selectedEngineId,
+  loadedEngineSpec,
   selectedTransmissionId,
   onSelectEngine,
   onSelectTransmission,
@@ -189,6 +195,15 @@ export function AerospaceStudioTab({
   const [savedProjects, setSavedProjects] = useState<SavedAerospaceProject[]>(readSavedAeroProjects);
   const [projectNameInput, setProjectNameInput] = useState('Phoenix Bracket Rev-A');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const spaceGlbExportRef = useRef<(() => Promise<Blob | null>) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (uploadedPhotoUrl && uploadedPhotoUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(uploadedPhotoUrl);
+      }
+    };
+  }, [uploadedPhotoUrl]);
 
   // Module 7: Tolerance Stack-Up interactive rows
   const [stackRows, setStackRows] = useState([
@@ -223,10 +238,28 @@ export function AerospaceStudioTab({
     [solidSpecs, activeAlloy, studioState.spaceDesignLoadLbf],
   );
 
-  const shopGate = useMemo(
+  const baseShopGate = useMemo(
     () => evaluateShopReleaseGate(studioState.verifiedDims, activeTemplate?.provenance),
     [studioState.verifiedDims, activeTemplate?.provenance],
   );
+  const engineAudit = useMemo(
+    () => (loadedEngineSpec ? auditEngineVerification(loadedEngineSpec) : null),
+    [loadedEngineSpec],
+  );
+  const shopGate = useMemo(() => {
+    const engineBlockers =
+      engineAudit && !engineAudit.canReleaseForShop
+        ? engineAudit.unmappedFields.map((u) => `${loadedEngineSpec?.id ?? 'Engine'}: ${u.label} [${u.status}]`)
+        : [];
+    const unlocked = baseShopGate.unlocked && engineBlockers.length === 0;
+    return {
+      unlocked,
+      unverifiedFields: [...baseShopGate.unverifiedFields, ...engineBlockers],
+      reason: unlocked
+        ? 'All CAD solid & loaded engine dimensions verified — eligible for CAM & Shop Release.'
+        : 'No CAM and no Release-for-Shop while any dimension is unverified.',
+    };
+  }, [baseShopGate, engineAudit, loadedEngineSpec]);
 
   const selectedArea9Engine = useMemo(
     () => findArea9Engine(selectedEngineId),
@@ -403,7 +436,14 @@ export function AerospaceStudioTab({
         handlePacketImport(reader.result, format);
       }
     };
-    reader.readAsText(file);
+    reader.onerror = () => {
+      setTransferNotice(`Could not read "${file.name}". Verify file permissions and try again.`);
+    };
+    try {
+      reader.readAsText(file);
+    } catch {
+      setTransferNotice(`Could not open "${file.name}".`);
+    }
     e.target.value = '';
   };
 
@@ -630,12 +670,47 @@ export function AerospaceStudioTab({
             <StudioModelerViewport
               studioState={studioState}
               solidSpecs={solidSpecs}
+              activeEngineSpec={loadedEngineSpec}
+              sceneSubject="space-part-only"
               viewMode={viewportMode}
               cameraPreset={cameraPreset}
               presetTrigger={presetTrigger}
-              onSelectPart={(partId) => onChangeStudioState((prev) => ({ ...prev, selectedPartId: partId }))}
+              onSelectPart={(partId) =>
+                partId && onChangeStudioState((prev) => ({ ...prev, selectedPartId: partId }))
+              }
+              onRegisterGlbExport={(fn) => {
+                spaceGlbExportRef.current = fn;
+              }}
+              onAssetNotice={(msg) => setTransferNotice(msg)}
               heightClass="h-[460px]"
             />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#0d141d] border border-[#243244] rounded-sm font-mono text-[10px]">
+              <span className="text-emerald-300">
+                ISOLATED PART VIEWPORT · Showing ONLY {activeTemplate?.partNumber ?? 'Space Part'} ({solidSpecs.widthIn.toFixed(2)}&quot; × {solidSpecs.heightIn.toFixed(2)}&quot; × {solidSpecs.depthIn.toFixed(2)}&quot;)
+              </span>
+              <button
+                type="button"
+                data-testid="space-part-export-glb-btn"
+                onClick={async () => {
+                  const blob = await spaceGlbExportRef.current?.();
+                  if (!blob) {
+                    setTransferNotice('Unable to serialize space part .glb mesh right now.');
+                    return;
+                  }
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${activeTemplate?.partNumber ?? 'space-part'}.glb`;
+                  a.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  setTransferNotice(`Exported AR/VR-ready GLB (${activeTemplate?.partNumber ?? 'space-part'}.glb).`);
+                }}
+                className="px-2 py-0.5 bg-sky-500/20 border border-sky-400/70 text-sky-200 hover:bg-sky-500/30 rounded-sm cursor-pointer"
+              >
+                Export AR/VR .glb
+              </button>
+            </div>
 
             {/* Live Mass / Volume / FoS Readout Strip */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
@@ -1563,6 +1638,8 @@ export function AerospaceStudioTab({
                   <StudioModelerViewport
                     studioState={studioState}
                     solidSpecs={solidSpecs}
+                    sceneSubject="space-part-only"
+                    onAssetNotice={(msg) => setTransferNotice(msg)}
                     heightClass="h-[310px]"
                   />
                 </div>
@@ -1738,7 +1815,15 @@ export function AerospaceStudioTab({
                       accept="image/*"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
-                        if (f) setUploadedPhotoUrl(URL.createObjectURL(f));
+                        if (f) {
+                          try {
+                            const nextUrl = URL.createObjectURL(f);
+                            setUploadedPhotoUrl(nextUrl);
+                          } catch {
+                            setTransferNotice(`Could not read photo "${f.name}".`);
+                          }
+                        }
+                        e.target.value = '';
                       }}
                       className="w-full text-[11px] text-slate-300"
                     />

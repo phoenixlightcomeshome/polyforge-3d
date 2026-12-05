@@ -19,8 +19,14 @@ import {
 import {
   buildEngineAssembly,
   BuiltEngineAssembly,
+  SpatialSpecNode,
   SubPartSelectionInfo,
 } from './engineAssemblyBuilder';
+import {
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
 import { FailureFaultMode, simulateWhatIfFault } from '../../utils/engineSimulation';
 import { detectSoftwareWebGL } from './webglUtils';
 import {
@@ -48,14 +54,21 @@ export interface ProjectedCalloutPoint {
   visible: boolean;
 }
 
+export interface ProjectedSpatialNode extends SpatialSpecNode {
+  sx: number;
+  sy: number;
+  visible: boolean;
+}
+
 export type StudioBackdropMode = 'dark' | 'white';
 
 interface EngineBenchViewportProps {
-  selectedEngineId: string;
+  selectedEngineId: string | ParametricEngineSpec;
   viewMode: EngineViewMode;
   studioBg: StudioBackdropMode;
   quality: QualityTier;
   showCallouts: boolean;
+  showSpatialSpecs?: boolean;
   cameraPreset: CameraPreset;
   presetTrigger: number;
   selectedPartId: string | null;
@@ -75,6 +88,7 @@ interface EngineBenchViewportProps {
   measureResetTrigger: number;
   onMeasureUpdate: (m: MeasureReadout) => void;
   onCalloutsProjected?: (pts: ProjectedCalloutPoint[]) => void;
+  onSpatialNodesProjected?: (pts: ProjectedSpatialNode[]) => void;
 }
 
 const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
@@ -93,6 +107,7 @@ export function EngineBenchViewport({
   studioBg,
   quality,
   showCallouts,
+  showSpatialSpecs = false,
   cameraPreset,
   presetTrigger,
   selectedPartId,
@@ -112,15 +127,17 @@ export function EngineBenchViewport({
   measureResetTrigger,
   onMeasureUpdate,
   onCalloutsProjected,
+  onSpatialNodesProjected,
 }: EngineBenchViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState(false);
 
-  const selectedEngineIdRef = useRef(selectedEngineId);
+  const selectedEngineIdRef = useRef<string | ParametricEngineSpec>(selectedEngineId);
   const viewModeRef = useRef<EngineViewMode>(viewMode);
   const studioBgRef = useRef<StudioBackdropMode>(studioBg);
   const qualityRef = useRef<QualityTier>(quality);
   const showCalloutsRef = useRef<boolean>(showCallouts);
+  const showSpatialSpecsRef = useRef<boolean>(showSpatialSpecs);
   const selectedPartRef = useRef<string | null>(selectedPartId);
   const runCycleRef = useRef<boolean>(runCycle);
   const cycleRpmRef = useRef<number>(cycleRpm);
@@ -137,6 +154,7 @@ export function EngineBenchViewport({
   const onKinematicsRef = useRef(onKinematicsUpdate);
   const onMeasureUpdateRef = useRef(onMeasureUpdate);
   const onCalloutsProjectedRef = useRef(onCalloutsProjected);
+  const onSpatialNodesProjectedRef = useRef(onSpatialNodesProjected);
 
   const cameraGoalRef = useRef<{
     active: boolean;
@@ -150,7 +168,7 @@ export function EngineBenchViewport({
 
   const applyViewModeFnRef = useRef<(() => void) | null>(null);
   const applyStudioBgFnRef = useRef<(() => void) | null>(null);
-  const rebuildEngineFnRef = useRef<((id: string) => void) | null>(null);
+  const rebuildEngineFnRef = useRef<((id: string | ParametricEngineSpec) => void) | null>(null);
   const requestRenderFnRef = useRef<(() => void) | null>(null);
   const kickLoopFnRef = useRef<(() => void) | null>(null);
   const syncMeasureFnRef = useRef<((reset?: boolean) => void) | null>(null);
@@ -175,6 +193,10 @@ export function EngineBenchViewport({
   useEffect(() => {
     onCalloutsProjectedRef.current = onCalloutsProjected;
   }, [onCalloutsProjected]);
+
+  useEffect(() => {
+    onSpatialNodesProjectedRef.current = onSpatialNodesProjected;
+  }, [onSpatialNodesProjected]);
 
   useEffect(() => {
     selectedEngineIdRef.current = selectedEngineId;
@@ -217,11 +239,12 @@ export function EngineBenchViewport({
 
   useEffect(() => {
     showCalloutsRef.current = showCallouts;
-    if (showCallouts) {
+    showSpatialSpecsRef.current = showSpatialSpecs;
+    if (showCallouts || showSpatialSpecs) {
       projectCalloutsFnRef.current?.();
     }
     requestRenderFnRef.current?.();
-  }, [showCallouts]);
+  }, [showCallouts, showSpatialSpecs]);
 
   useEffect(() => {
     const preset = CAMERA_PRESETS[cameraPreset];
@@ -417,9 +440,34 @@ export function EngineBenchViewport({
       const rpm = cycleRpmRef.current;
       const load = loadPctRef.current;
       const effDeg = runCycleRef.current ? crankAngleDeg : (flowTimeSec * 240) % 720;
-      const coolant = simulateCoolantCircuit({ rpm, loadPct: load });
-      const airFuel = simulateAirflowAndFuel({ rpm, crankAngleDeg: effDeg });
-      const bearings = simulateBearingThermalAndOil({ rpm, loadPct: load });
+      const resolvedSpec = resolveParametricEngine(selectedEngineIdRef.current);
+      const derivedSpec = computeEngineDerivedSpecs(resolvedSpec);
+      const coolant = simulateCoolantCircuit({
+        rpm,
+        loadPct: load,
+        displacementCid: derivedSpec.displacementCid,
+        cylinders: resolvedSpec.cylinders,
+        boostPsi: resolvedSpec.boostPsi,
+        redlineRpm: resolvedSpec.redlineRpm,
+        blockMaterial: resolvedSpec.blockMaterial,
+      });
+      const airFuel = simulateAirflowAndFuel({
+        rpm,
+        crankAngleDeg: effDeg,
+        displacementCid: derivedSpec.displacementCid,
+        boostPsi: resolvedSpec.boostPsi,
+        cylinders: resolvedSpec.cylinders,
+        firingOrder: resolvedSpec.firingOrder,
+        redlineRpm: resolvedSpec.redlineRpm,
+      });
+      const bearings = simulateBearingThermalAndOil({
+        rpm,
+        loadPct: load,
+        displacementCid: derivedSpec.displacementCid,
+        boostPsi: resolvedSpec.boostPsi,
+        redlineRpm: resolvedSpec.redlineRpm,
+        compressionRatio: resolvedSpec.compressionRatio,
+      });
       const faultOut = simulateWhatIfFault(faultModeRef.current, { rpm, loadPct: load });
       const useFault = faultModeRef.current !== 'Nominal';
 
@@ -453,7 +501,7 @@ export function EngineBenchViewport({
       };
     }
 
-    function mountEngine(id: string) {
+    function mountEngine(id: string | ParametricEngineSpec) {
       if (currentAssembly) {
         currentAssembly.dispose();
         currentAssembly = null;
@@ -568,30 +616,47 @@ export function EngineBenchViewport({
     updateMeasureVisualsAndEmit();
 
     function projectCalloutAnchors() {
-      if (!showCalloutsRef.current || !onCalloutsProjectedRef.current || !container) return;
+      if (!container) return;
       camera.updateMatrixWorld();
       const w = container.clientWidth || width;
       const h = container.clientHeight || height;
       const scale = currentAssembly?.profile.scaleFactor ?? 1;
-      const projected: ProjectedCalloutPoint[] = CAMLESS_HEAD_CALLOUTS.map((co) => {
-        _projVec.set(co.worldPos[0] * scale, co.worldPos[1] * scale, co.worldPos[2] * scale);
-        _projVec.project(camera);
-        const sx = (_projVec.x * 0.5 + 0.5) * w;
-        const sy = (-_projVec.y * 0.5 + 0.5) * h;
-        const visible = _projVec.z >= -1 && _projVec.z <= 1;
-        return {
-          id: co.id,
-          itemNo: co.itemNo,
-          label: co.label,
-          partId: co.partId,
-          specNote: co.specNote,
-          material: co.material,
-          sx,
-          sy,
-          visible,
-        };
-      });
-      onCalloutsProjectedRef.current(projected);
+
+      if (showCalloutsRef.current && onCalloutsProjectedRef.current) {
+        const projected: ProjectedCalloutPoint[] = CAMLESS_HEAD_CALLOUTS.map((co) => {
+          _projVec.set(co.worldPos[0] * scale, co.worldPos[1] * scale, co.worldPos[2] * scale);
+          _projVec.project(camera);
+          const sx = (_projVec.x * 0.5 + 0.5) * w;
+          const sy = (-_projVec.y * 0.5 + 0.5) * h;
+          const visible = _projVec.z >= -1 && _projVec.z <= 1;
+          return {
+            id: co.id,
+            itemNo: co.itemNo,
+            label: co.label,
+            partId: co.partId,
+            specNote: co.specNote,
+            material: co.material,
+            sx,
+            sy,
+            visible,
+          };
+        });
+        onCalloutsProjectedRef.current(projected);
+      }
+
+      if (showSpatialSpecsRef.current && onSpatialNodesProjectedRef.current && currentAssembly) {
+        const projectedNodes: ProjectedSpatialNode[] = currentAssembly.spatialNodes.map((node) => {
+          _projVec.set(node.worldPos[0], node.worldPos[1], node.worldPos[2]);
+          _projVec.project(camera);
+          return {
+            ...node,
+            sx: (_projVec.x * 0.5 + 0.5) * w,
+            sy: (-_projVec.y * 0.5 + 0.5) * h,
+            visible: _projVec.z >= -1 && _projVec.z <= 1,
+          };
+        });
+        onSpatialNodesProjectedRef.current(projectedNodes);
+      }
     }
     projectCalloutsFnRef.current = projectCalloutAnchors;
 
@@ -671,7 +736,7 @@ export function EngineBenchViewport({
       } else {
         renderer.render(scene, camera);
       }
-      if (showCalloutsRef.current) {
+      if (showCalloutsRef.current || showSpatialSpecsRef.current) {
         projectCalloutAnchors();
       }
     }

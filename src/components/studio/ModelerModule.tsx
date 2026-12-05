@@ -34,7 +34,6 @@ import {
   calculateSheetMetalBendAllowance,
   EvaluatedSolidSpecs,
   formatUnitValue,
-  generateBinaryStlBytes,
   generateGltf2Json,
   generateIges,
   generateObjMesh,
@@ -42,17 +41,38 @@ import {
   generateThreeMfXml,
   generateUrdfXml,
   resolveParameters,
+  resolveStudioPreviewSubject,
   runAssemblyInterferenceCheck,
   solveSketchConstraints,
+  StudioSceneSubject,
   validateConstraintAddition,
 } from '../../utils/studioEngine';
-import { triggerTextFileDownload } from '../../utils/exportGenerators';
+import { SPACE_PART_TEMPLATES } from '../../data/aerospaceData';
+import { ParametricEngineSpec } from '../../data/parametricEngines';
+import { Uploaded3dFileAsset, UploadedImageAsset } from '../../data/sharedAssets';
+import {
+  STEP_EXPORT_CAPABILITY,
+  triggerTextFileDownload,
+} from '../../utils/exportGenerators';
+import {
+  buildExtrudedManifoldPlateMesh,
+  exportManifoldBinaryStl,
+  validateWatertightManifold,
+} from '../../capabilities/cadKernel';
+import { DesignDrawerAssetUpload } from '../shared/DesignDrawerAssetUpload';
 import { StudioCameraPreset, StudioModelerViewport } from './StudioModelerViewport';
 
 interface ModelerModuleProps {
   state: PolyForgeStudioState;
   solidSpecs: EvaluatedSolidSpecs;
   onChangeState: (updater: (prev: PolyForgeStudioState) => PolyForgeStudioState) => void;
+  loadedEngineSpec?: ParametricEngineSpec;
+  uploadedImages?: UploadedImageAsset[];
+  activeTextureImageId?: string | null;
+  onUploadImage?: (asset: UploadedImageAsset) => void;
+  onSelectTextureImage?: (id: string | null) => void;
+  onRemoveImage?: (id: string) => void;
+  active3dFile?: Uploaded3dFileAsset | null;
 }
 
 type ModelerSubPanel = 'sketch' | 'features' | 'parameters' | 'assemblies' | 'sheetmetal' | 'files';
@@ -121,10 +141,30 @@ function triggerBinaryDownload(filename: string, bytes: Uint8Array, mimeType: st
   URL.revokeObjectURL(url);
 }
 
-export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModuleProps) {
+export function ModelerModule({
+  state,
+  solidSpecs,
+  onChangeState,
+  loadedEngineSpec,
+  uploadedImages = [],
+  activeTextureImageId = null,
+  onUploadImage,
+  onSelectTextureImage,
+  onRemoveImage,
+  active3dFile = null,
+}: ModelerModuleProps) {
   const [subPanel, setSubPanel] = useState<ModelerSubPanel>('sketch');
   const [camPreset, setCamPreset] = useState<StudioCameraPreset>('ISO');
   const [presetTrigger, setPresetTrigger] = useState(0);
+  const [sceneSubjectOverride, setSceneSubjectOverride] = useState<'auto' | StudioSceneSubject>('auto');
+  const effectiveSceneSubject = resolveStudioPreviewSubject({
+    moduleKind: 'modeler',
+    selectedPartId: state.selectedPartId,
+    activeSpacePartId: state.activeSpacePartId,
+    modelerSubPanel: subPanel,
+    override: sceneSubjectOverride,
+  });
+  const activeSpacePartTpl = SPACE_PART_TEMPLATES.find((t) => t.id === state.activeSpacePartId) ?? null;
 
   // Sketch canvas interactive state
   const [activeTool, setActiveTool] = useState<SketchToolType>('line');
@@ -430,8 +470,8 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
     if (!file) return;
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
     if (ext === 'sc') {
-      const txt = await file.text();
       try {
+        const txt = await file.text();
         const parsed = JSON.parse(txt);
         if (Array.isArray(parsed.parameters) && Array.isArray(parsed.features)) {
           onChangeState((prev) => ({
@@ -441,9 +481,11 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
             rollbackIndex: parsed.features.length - 1,
           }));
           setFileStatus(`Imported native SolidCraft .sc project "${file.name}"`);
+        } else {
+          setFileStatus(`Unrecognized SolidCraft schema in "${file.name}"`);
         }
       } catch {
-        setFileStatus(`Invalid .sc JSON in "${file.name}"`);
+        setFileStatus(`Failed to read or parse "${file.name}"`);
       }
     } else {
       setFileStatus(`Imported ${ext.toUpperCase()} geometry reference "${file.name}" (${file.size} bytes) into Modeler.`);
@@ -1070,6 +1112,22 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
                   ))}
                 </div>
               </div>
+
+              {onUploadImage && (
+                <div className="border-t border-[#243244] pt-2.5">
+                  <DesignDrawerAssetUpload
+                    title="DESIGN DRAWER — IMAGES, PART PHOTOS & 3D TEXTURES"
+                    uploadedImages={uploadedImages}
+                    activeImageId={activeTextureImageId}
+                    defaultCategory="reference"
+                    uploadedFrom="design-drawer"
+                    onUploadImage={onUploadImage}
+                    onSelectImage={onSelectTextureImage}
+                    onRemoveImage={onRemoveImage}
+                    compact
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -2083,13 +2141,16 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerBinaryDownload('sbc350-part-bin.stl', generateBinaryStlBytes(solidSpecs), 'application/sla')
-                  }
-                  className="px-2.5 py-2 bg-[#0b1017] border border-[#263549] hover:border-sky-400 rounded-sm text-left cursor-pointer"
+                  onClick={() => {
+                    const mesh = buildExtrudedManifoldPlateMesh('SBC350_Flange', solidSpecs);
+                    const rep = validateWatertightManifold(mesh);
+                    triggerBinaryDownload('sbc350-part-watertight.stl', exportManifoldBinaryStl(mesh), 'application/sla');
+                    setFileStatus(`Exported Watertight STL (${rep.triangleCount} tris, χ=${rep.eulerCharacteristic}, 0 open edges).`);
+                  }}
+                  className="px-2.5 py-2 bg-[#0b1017] border border-emerald-500/50 hover:border-emerald-400 rounded-sm text-left cursor-pointer"
                 >
-                  <div className="text-sky-300 font-semibold">STL (Binary)</div>
-                  <div className="text-[10px] text-slate-400">.stl IEEE-754 binary</div>
+                  <div className="text-emerald-300 font-semibold">STL (Watertight)</div>
+                  <div className="text-[10px] text-slate-400">.stl manifold binary</div>
                 </button>
                 <button
                   type="button"
@@ -2151,6 +2212,20 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
                 </button>
                 {fileStatus && <span className="text-emerald-300 text-[11px]">{fileStatus}</span>}
               </div>
+
+              {(() => {
+                const manifoldCheck = validateWatertightManifold(
+                  buildExtrudedManifoldPlateMesh('Active_Solid', solidSpecs),
+                );
+                return (
+                  <div className="p-2.5 border border-[#243244] bg-[#0b1017] rounded-sm text-[10px] space-y-1">
+                    <div className="text-emerald-300 font-semibold">{manifoldCheck.notes}</div>
+                    <div className="text-amber-300/90">
+                      STEP AP214 NOTE: {STEP_EXPORT_CAPABILITY.nurbsStepStatus} — {STEP_EXPORT_CAPABILITY.nurbsStepNote}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>
@@ -2160,9 +2235,30 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-sky-300 font-semibold">
               <Layers className="w-4 h-4" />
-              LIVE PARAMETRIC 3D PREVIEW (EXTRUDE-APPROXIMATION)
+              {effectiveSceneSubject === 'space-part-only'
+                ? `LIVE PARAMETRIC 3D PREVIEW · ${activeSpacePartTpl ? `${activeSpacePartTpl.partNumber} ${activeSpacePartTpl.name.toUpperCase()}` : 'ISOLATED PART'}`
+                : 'LIVE PARAMETRIC 3D PREVIEW (FULL ASSEMBLY)'}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="modeler-isolation-toggle"
+                onClick={() =>
+                  setSceneSubjectOverride((prev) => {
+                    if (prev === 'auto') {
+                      return effectiveSceneSubject === 'space-part-only' ? 'full-studio' : 'space-part-only';
+                    }
+                    return 'auto';
+                  })
+                }
+                className={`px-2 py-0.5 text-[10px] border rounded-sm cursor-pointer ${
+                  effectiveSceneSubject === 'space-part-only'
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-amber-500/20 border-amber-400 text-amber-200'
+                }`}
+              >
+                {effectiveSceneSubject === 'space-part-only' ? 'Solo Part View' : 'Full SBC 350 Studio'}
+              </button>
               {(['FRONT', 'TOP', 'ISO', 'DETAIL'] as StudioCameraPreset[]).map((p) => (
                 <button
                   key={p}
@@ -2197,12 +2293,24 @@ export function ModelerModule({ state, solidSpecs, onChangeState }: ModelerModul
           <StudioModelerViewport
             studioState={state}
             solidSpecs={solidSpecs}
+            activeEngineSpec={loadedEngineSpec}
+            sceneSubject={effectiveSceneSubject}
+            uploadedTextureUrl={
+              uploadedImages.find((im) => im.id === activeTextureImageId && im.category === 'texture')?.dataUrl ?? null
+            }
+            uploaded3dFile={active3dFile}
             cameraPreset={camPreset}
             presetTrigger={presetTrigger}
-            onSelectPart={(pid) => onChangeState((prev) => ({ ...prev, selectedPartId: pid }))}
+            onSelectPart={(pid) => pid && onChangeState((prev) => ({ ...prev, selectedPartId: pid }))}
             onKinematicsTick={(crank, cam) => setCrankReadout({ crank, cam })}
             heightClass="h-[360px]"
           />
+
+          <div className="px-2.5 py-1 bg-[#0b1017] border border-[#243244] rounded-sm text-[10px] font-mono text-emerald-300">
+            {effectiveSceneSubject === 'space-part-only'
+              ? `ISOLATED PART PREVIEW · Showing ONLY ${activeSpacePartTpl?.partNumber ?? 'Custom Part'} (${formatUnitValue(solidSpecs.widthIn, state.units, 2)} × ${formatUnitValue(solidSpecs.heightIn, state.units, 2)} × ${formatUnitValue(solidSpecs.depthIn, state.units, 3)}) · Engine mesh excluded`
+              : 'FULL ASSEMBLY PREVIEW · SBC 350 Engine + Modeled Parametric Part (clear of engine envelope)'}
+          </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#0b1017] border border-[#243244] p-2.5 rounded-sm tabular-nums text-[11px]">
             <div>

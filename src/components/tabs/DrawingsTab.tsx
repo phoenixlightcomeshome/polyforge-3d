@@ -1,14 +1,46 @@
-import { useState } from 'react';
-import { AlertTriangle, Download } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, Download, Lock, ShieldCheck } from 'lucide-react';
 import { DRAWINGS_BOM, DRAWINGS_REGISTER, TabId } from '../../data/sbc350Data';
+import {
+  auditEngineVerification,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import {
+  auditPartKnowledgeVerification,
+  AutoPartKnowledgeItem,
+} from '../../data/autoPartsKnowledge';
 import { generatePartsBomCsv, triggerTextFileDownload } from '../../utils/exportGenerators';
+import { generateShopBuildPacket } from '../../capabilities/draftingEngine';
 
 interface DrawingsTabProps {
+  loadedEngineSpec?: ParametricEngineSpec;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
   onOpenSheet: (tab: TabId) => void;
   onOpenDrawingRoom: (sheetNo: string) => void;
 }
 
-export function DrawingsTab({ onOpenSheet, onOpenDrawingRoom }: DrawingsTabProps) {
+export function DrawingsTab({
+  loadedEngineSpec,
+  loadedAutoPart = null,
+  onOpenSheet,
+  onOpenDrawingRoom,
+}: DrawingsTabProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine('SBC 350'),
+    [loadedEngineSpec],
+  );
+  const engineAudit = useMemo(
+    () => auditEngineVerification(effectiveEngine),
+    [effectiveEngine],
+  );
+  const partAudit = useMemo(
+    () => (loadedAutoPart ? auditPartKnowledgeVerification(loadedAutoPart) : null),
+    [loadedAutoPart],
+  );
+  const releaseAllowed =
+    engineAudit.canReleaseForShop && (partAudit ? partAudit.canReleaseForShop : true);
+
   const [confirmExportOpen, setConfirmExportOpen] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const totalBomWeight = DRAWINGS_BOM.reduce(
@@ -17,6 +49,7 @@ export function DrawingsTab({ onOpenSheet, onOpenDrawingRoom }: DrawingsTabProps
   );
 
   const handleExportBom = () => {
+    if (!releaseAllowed) return;
     const csv = generatePartsBomCsv(
       DRAWINGS_BOM.map((b) => ({
         partNumber: b.partNumber,
@@ -26,17 +59,69 @@ export function DrawingsTab({ onOpenSheet, onOpenDrawingRoom }: DrawingsTabProps
         massLbs: b.unitWeightLbs,
         threadPitch: `DWG ${b.drawingRef}`,
         torqueFtLb: 0,
-        clearanceSpec: 'Verify uncalibrated / provisional sheets before shop release',
+        clearanceSpec: `Active Engine: ${effectiveEngine.name}`,
         provenance: b.partNumber.startsWith('QF-') ? "CONCEPT / NEEDING RAY'S MEASUREMENT" : 'SOURCED',
       })),
     );
-    triggerTextFileDownload('sbc350-drawings-bom.csv', csv, 'text/csv');
+    triggerTextFileDownload(
+      `${effectiveEngine.id.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-drawings-bom.csv`,
+      csv,
+      'text/csv',
+    );
     setConfirmExportOpen(false);
-    setExportStatus('Exported Drawings BOM (.csv) with provenance & unmeasured sheet warnings.');
+    setExportStatus(`Exported Drawings BOM (.csv) for ${effectiveEngine.name}.`);
+  };
+
+  const handleExportBuildPacket = () => {
+    if (!releaseAllowed) {
+      setConfirmExportOpen(true);
+      return;
+    }
+    const packet = generateShopBuildPacket({
+      engine: effectiveEngine,
+      autoPart: loadedAutoPart,
+      units: 'in',
+      revision: 'REV B',
+    });
+    triggerTextFileDownload(
+      `${effectiveEngine.id.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-shop-build-packet.html`,
+      packet.htmlDocument,
+      'text/html',
+    );
+    setConfirmExportOpen(false);
+    setExportStatus(`Exported Shop Build Packet (.html) — BOM + ASME Y14.5M-2018 3-View + GD&T for ${effectiveEngine.name}.`);
   };
 
   return (
     <div className="space-y-5">
+      {/* Parametric Release-for-Shop Verification Status */}
+      <div
+        data-testid="drawings-release-audit-banner"
+        className={`border rounded-md p-3 font-mono text-xs flex flex-wrap items-center justify-between gap-2 ${
+          releaseAllowed
+            ? 'border-emerald-500/45 bg-emerald-950/20 text-emerald-200'
+            : 'border-rose-500/60 bg-rose-950/30 text-rose-200'
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          {releaseAllowed ? (
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <Lock className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>
+            <strong>RELEASE-FOR-SHOP GATE ({effectiveEngine.name}):</strong>{' '}
+            {engineAudit.summary}
+            {partAudit && !partAudit.canReleaseForShop
+              ? ` · Part UNMAPPED: ${partAudit.unmappedSpecs.map((u) => u.label).join(', ')}`
+              : ''}
+          </span>
+        </div>
+        <span className="text-[10px] font-bold">
+          {releaseAllowed ? 'VERIFIED / RELEASE ELIGIBLE' : 'HARD BLOCKED (UNVERIFIED)'}
+        </span>
+      </div>
+
       {confirmExportOpen && (
         <div
           data-testid="drawings-export-warning-gate"
@@ -45,19 +130,31 @@ export function DrawingsTab({ onOpenSheet, onOpenDrawingRoom }: DrawingsTabProps
           <div className="space-y-0.5">
             <div className="text-rose-200 font-semibold flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-              PRE-EXPORT DRAWING VERIFICATION WARNING
+              {releaseAllowed
+                ? 'PRE-EXPORT DRAWING VERIFICATION'
+                : 'RELEASE FOR SHOP BLOCKED — UNVERIFIED / UNMAPPED DIMENSIONS'}
             </div>
             <div className="text-[11px] text-rose-100/90">
-              Several sheets carry PROVISIONAL / MEASUREMENT NEEDED / QF-* placeholder geometry (head bolt pattern, Weiand #7136 0.0508&quot; stack delta, photo-estimated spans). Verify calipers before cutting steel.
+              {releaseAllowed
+                ? 'Active parametric engine and part dimensions verified. Note: QF-* prototype rows remain marked CONCEPT in CSV.'
+                : `No CAM or Release-for-Shop while any dimension is UNMAPPED or unverified: ${[
+                    ...engineAudit.unmappedFields.map((u) => `${u.label} (${u.status})`),
+                    ...(partAudit ? partAudit.unmappedSpecs.map((u) => `${u.label} (${u.status})`) : []),
+                  ].join(', ')}`}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={!releaseAllowed}
               onClick={handleExportBom}
-              className="px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-sm cursor-pointer"
+              className={`px-3 py-1.5 font-bold rounded-sm ${
+                releaseAllowed
+                  ? 'bg-amber-400 text-slate-950 cursor-pointer'
+                  : 'bg-[#1a2230] text-slate-500 border border-[#2a3648] cursor-not-allowed'
+              }`}
             >
-              Acknowledge &amp; Download BOM
+              {releaseAllowed ? 'Download BOM CSV' : 'Blocked (Verify Dimensions First)'}
             </button>
             <button
               type="button"
@@ -78,7 +175,7 @@ export function DrawingsTab({ onOpenSheet, onOpenDrawingRoom }: DrawingsTabProps
               ENGINEERING DRAWINGS REGISTER (8 SHEETS)
             </h2>
             <p className="font-mono text-[11px] text-slate-400 mt-0.5">
-              SBC 350 Rev B Prototype Package · All sheets Rev A · Issued 2026-12-03 · Click any sheet row to open in Drawing Room (QF-* numbers are CONCEPT placeholders)
+              {effectiveEngine.name} · Rev A · Issued 2026-12-03 · Click any sheet row to open in Drawing Room (QF-* numbers are CONCEPT placeholders)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -88,6 +185,19 @@ export function DrawingsTab({ onOpenSheet, onOpenDrawingRoom }: DrawingsTabProps
               className="inline-flex items-center gap-1 px-3 py-1.5 font-mono text-xs bg-[#0b1017] border border-amber-500/50 text-amber-300 hover:bg-amber-500/15 rounded-sm cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" /> Export BOM CSV
+            </button>
+            <button
+              type="button"
+              data-testid="drawings-export-build-packet-btn"
+              onClick={handleExportBuildPacket}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 font-mono text-xs rounded-sm border whitespace-nowrap shrink-0 cursor-pointer ${
+                releaseAllowed
+                  ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-[#151c26] border-rose-500/50 text-rose-300 hover:bg-rose-950/30'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {releaseAllowed ? 'Build Packet (.html)' : 'Build Packet (UNMAPPED Locked)'}
             </button>
             <button
               type="button"

@@ -10,9 +10,25 @@ import {
   generateGasketMbdJson,
   triggerTextFileDownload,
 } from '../../utils/exportGenerators';
+import { UploadedImageAsset } from '../../data/sharedAssets';
+import { DesignDrawerAssetUpload } from '../shared/DesignDrawerAssetUpload';
 import { GasketExtrudeViewport } from '../three/GasketExtrudeViewport';
 
-export function SketchBuildTab() {
+interface SketchBuildTabProps {
+  uploadedImages?: UploadedImageAsset[];
+  activeReferenceImageId?: string | null;
+  onUploadImage?: (asset: UploadedImageAsset) => void;
+  onSelectReferenceImage?: (id: string | null) => void;
+  onRemoveImage?: (id: string) => void;
+}
+
+export function SketchBuildTab({
+  uploadedImages = [],
+  activeReferenceImageId = null,
+  onUploadImage,
+  onSelectReferenceImage,
+  onRemoveImage,
+}: SketchBuildTabProps = {}) {
   const [widthIn, setWidthIn] = useState(24.0);
   const [heightIn, setHeightIn] = useState(10.0);
   const [filletIn, setFilletIn] = useState(0.5);
@@ -520,6 +536,22 @@ export function SketchBuildTab() {
                 </div>
               )}
             </div>
+
+            {onUploadImage && (
+              <div className="pt-3 border-t border-[#243244]">
+                <DesignDrawerAssetUpload
+                  title="DESIGN DRAWER — UPLOAD IMAGES ACROSS APP"
+                  uploadedImages={uploadedImages}
+                  activeImageId={activeReferenceImageId}
+                  defaultCategory="reference"
+                  uploadedFrom="design-drawer"
+                  onUploadImage={onUploadImage}
+                  onSelectImage={onSelectReferenceImage}
+                  onRemoveImage={onRemoveImage}
+                  compact
+                />
+              </div>
+            )}
           </div>
         </section>
 
@@ -533,7 +565,20 @@ export function SketchBuildTab() {
               <span className="font-mono text-[11px] text-amber-400">1 unclosed profile</span>
             </div>
 
-            <div className="flex-1 p-3 cad-grid-bg flex items-center justify-center">
+            <div className="flex-1 p-3 cad-grid-bg flex flex-col items-center justify-center gap-2">
+              {(() => {
+                const refImg = uploadedImages.find((im) => im.id === activeReferenceImageId) ?? null;
+                if (!refImg) return null;
+                return (
+                  <div className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#0e151f] border border-sky-500/40 rounded-sm font-mono text-[10px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img src={refImg.dataUrl} alt={refImg.name} className="w-9 h-7 object-cover rounded-xs border border-[#243244]" />
+                      <span className="text-sky-300 truncate">Design Drawer Ref: {refImg.name}</span>
+                    </div>
+                    <span className="text-slate-400 shrink-0">{refImg.category}</span>
+                  </div>
+                );
+              })()}
               <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-auto">
                 <rect
                   x={ox}

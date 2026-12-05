@@ -300,17 +300,18 @@ export function GasketExtrudeViewport({
         }
       }
 
-      // Milled CNC Pocket Reliefs on Plate Top Face (when pocketDepthIn > 0)
+      // Milled CNC Pocket Reliefs on Plate Top Face (offset ±Z clear of z=0 bore centerline)
       const pocketD = p.pocketDepthIn ?? 0;
       if (pocketD > 0.001) {
         const pDepthScaled = Math.min(depth * 0.85, pocketD * scale * 4);
-        const pW = bw * 0.24;
-        const pH = bh * 0.42;
+        const pW = bw * 0.34;
+        const pH = bh * 0.24;
+        const pocketOffsetZ = Math.max(holeR + pH * 0.5 + 0.04, bh * 0.29);
         const pocketMat = vitonMat;
-        [-bw * 0.16, bw * 0.16].forEach((px) => {
+        [-pocketOffsetZ, pocketOffsetZ].forEach((pz) => {
           const pGeo = new THREE.BoxGeometry(pW, pDepthScaled, pH);
           const pMesh = new THREE.Mesh(pGeo, pocketMat);
-          pMesh.position.set(px, depth / 2 - pDepthScaled * 0.42 + 0.012, 0);
+          pMesh.position.set(0, depth / 2 - pDepthScaled * 0.42 + 0.012, pz);
           const pEdge = new THREE.EdgesGeometry(pGeo, 20);
           pMesh.add(new THREE.LineSegments(pEdge, edgeMat));
           gasketGroup.add(pMesh);

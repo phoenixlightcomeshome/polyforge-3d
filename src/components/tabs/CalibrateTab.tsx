@@ -1,10 +1,31 @@
 import { useState } from 'react';
 import { CALIBRATION_TARGETS } from '../../data/sbc350Data';
+import { ParametricEngineSpec } from '../../data/parametricEngines';
+import { UploadedImageAsset } from '../../data/sharedAssets';
+import { DesignDrawerAssetUpload } from '../shared/DesignDrawerAssetUpload';
 
-export function CalibrateTab() {
+interface CalibrateTabProps {
+  loadedEngineSpec?: ParametricEngineSpec;
+  uploadedImages?: UploadedImageAsset[];
+  activeReferenceImageId?: string | null;
+  onUploadImage?: (asset: UploadedImageAsset) => void;
+  onSelectReferenceImage?: (id: string | null) => void;
+  onRemoveImage?: (id: string) => void;
+}
+
+export function CalibrateTab({
+  loadedEngineSpec,
+  uploadedImages = [],
+  activeReferenceImageId = null,
+  onUploadImage,
+  onSelectReferenceImage,
+  onRemoveImage,
+}: CalibrateTabProps = {}) {
   const [selectedId, setSelectedId] = useState<string>('block-length');
   const [scaleInPerPx] = useState<number>(0.1);
   const [probePixels, setProbePixels] = useState<number>(125);
+  const [refOpacity, setRefOpacity] = useState<number>(0.42);
+  const activeRefImage = uploadedImages.find((im) => im.id === activeReferenceImageId) ?? null;
 
   const selectedTarget =
     CALIBRATION_TARGETS.find((t) => t.id === selectedId) ?? CALIBRATION_TARGETS[0];
@@ -18,14 +39,30 @@ export function CalibrateTab() {
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#243244] bg-[#101721]">
           <div>
             <h2 className="font-mono text-xs font-semibold tracking-wider text-slate-100">
-              PHOTO-SCALE CALIBRATION BENCH — SBC 350 ORTHOGRAPHIC REFERENCE
+              PHOTO-SCALE CALIBRATION BENCH — {loadedEngineSpec?.name.toUpperCase() ?? 'SBC 350'} ORTHOGRAPHIC REFERENCE
             </h2>
             <p className="font-mono text-[11px] text-slate-400 mt-0.5">
-              Module: imageSketchCalibrator · 3 calibrated targets locked · Unverified datums flagged NEEDING RAY&apos;S MEASUREMENT
+              Module: imageSketchCalibrator · {activeRefImage ? `Overlaying ${activeRefImage.name}` : '3 calibrated targets locked'} · Unverified datums flagged NEEDING RAY&apos;S MEASUREMENT
             </p>
           </div>
-          <div className="font-mono text-xs px-3 py-1.5 border border-sky-500/40 bg-sky-500/10 text-sky-300 tabular-nums">
-            Scale {scaleInPerPx.toFixed(2)}&quot;/px
+          <div className="flex items-center gap-2">
+            {activeRefImage && (
+              <label className="flex items-center gap-1.5 font-mono text-[10px] text-slate-300">
+                <span>Photo Opacity</span>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={0.95}
+                  step={0.05}
+                  value={refOpacity}
+                  onChange={(e) => setRefOpacity(Number(e.target.value))}
+                  className="w-16 accent-sky-400"
+                />
+              </label>
+            )}
+            <div className="font-mono text-xs px-3 py-1.5 border border-sky-500/40 bg-sky-500/10 text-sky-300 tabular-nums">
+              Scale {scaleInPerPx.toFixed(2)}&quot;/px
+            </div>
           </div>
         </div>
 
@@ -35,8 +72,19 @@ export function CalibrateTab() {
             viewBox="0 0 760 400"
             className="w-full max-w-[780px] h-auto border border-[#243244] bg-[#090e14]/90"
             role="img"
-            aria-label="SBC 350 side-profile photo calibration diagram"
+            aria-label="Engine side-profile photo calibration diagram"
           >
+            {activeRefImage && (
+              <image
+                href={activeRefImage.dataUrl}
+                x="60"
+                y="45"
+                width="640"
+                height="320"
+                preserveAspectRatio="xMidYMid meet"
+                opacity={refOpacity}
+              />
+            )}
             <g stroke="#334155" strokeWidth="1">
               <line x1="60" y1="36" x2="700" y2="36" />
               {[0, 100, 200, 300, 400, 500, 600].map((px) => (
@@ -247,6 +295,20 @@ export function CalibrateTab() {
             Selected: <span className="text-slate-100">{selectedTarget.label}</span> ({selectedTarget.displayValue})
           </div>
         </section>
+
+        {onUploadImage && (
+          <DesignDrawerAssetUpload
+            title="CALIBRATION PHOTO OVERLAYS"
+            uploadedImages={uploadedImages}
+            activeImageId={activeReferenceImageId}
+            defaultCategory="reference"
+            uploadedFrom="design-drawer"
+            onUploadImage={onUploadImage}
+            onSelectImage={onSelectReferenceImage}
+            onRemoveImage={onRemoveImage}
+            compact
+          />
+        )}
       </div>
     </div>
   );

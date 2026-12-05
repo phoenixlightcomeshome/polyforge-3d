@@ -3,10 +3,24 @@ import { createCastMetalBumpTexture } from './webglUtils';
 
 export type QualityTier = 'high' | 'balanced';
 
+export type SurfaceGrainKind =
+  | 'none'
+  | 'brushed'
+  | 'machined-swirl'
+  | 'cast-sand'
+  | 'knurled'
+  | 'carbon-weave'
+  | 'ceramic-satin';
+
 export interface ShowroomTextureBundle {
   castBump: THREE.CanvasTexture;
   brushedMetal: THREE.CanvasTexture;
   machinedMetal: THREE.CanvasTexture;
+  anisotropicSwirl: THREE.CanvasTexture;
+  knurledMetal: THREE.CanvasTexture;
+  carbonWeaveAlbedo: THREE.CanvasTexture;
+  carbonWeaveBump: THREE.CanvasTexture;
+  ceramicSatin: THREE.CanvasTexture;
   radiatorFins: THREE.CanvasTexture;
   copperWinding: THREE.CanvasTexture;
   blowerRibs: THREE.CanvasTexture;
@@ -153,6 +167,137 @@ export function createRibbedBlowerTexture(maxAnisotropy = 8): THREE.CanvasTextur
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1, 3);
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  return tex;
+}
+
+export function createAnisotropicSwirlTexture(maxAnisotropy = 8): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#9aa2ac';
+    ctx.fillRect(0, 0, size, size);
+    const cx = size / 2;
+    const cy = size / 2;
+    for (let r = 8; r < size * 0.72; r += 3) {
+      const shade = r % 6 === 0 ? 196 : 132;
+      ctx.strokeStyle = `rgba(${shade},${shade},${shade},0.42)`;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  return tex;
+}
+
+export function createKnurledMetalTexture(maxAnisotropy = 8): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#70757d';
+    ctx.fillRect(0, 0, size, size);
+    const step = 16;
+    for (let y = 0; y < size; y += step) {
+      for (let x = 0; x < size; x += step) {
+        ctx.fillStyle = '#d4dae2';
+        ctx.beginPath();
+        ctx.moveTo(x + step / 2, y + 1);
+        ctx.lineTo(x + step - 1, y + step / 2);
+        ctx.lineTo(x + step / 2, y + step - 1);
+        ctx.lineTo(x + 1, y + step / 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(6, 6);
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  return tex;
+}
+
+export function createCarbonWeaveTextures(maxAnisotropy = 8): {
+  albedo: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
+  const size = 256;
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const actx = albedoCanvas.getContext('2d');
+  const bctx = bumpCanvas.getContext('2d');
+  const cell = 16;
+  if (actx && bctx) {
+    for (let y = 0; y < size; y += cell) {
+      for (let x = 0; x < size; x += cell) {
+        const ix = Math.floor(x / cell);
+        const iy = Math.floor(y / cell);
+        const warp = (ix + iy) % 4 < 2;
+        actx.fillStyle = warp ? '#232830' : '#14171d';
+        actx.fillRect(x, y, cell, cell);
+        actx.fillStyle = warp ? '#343b46' : '#1d222b';
+        actx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
+
+        bctx.fillStyle = warp ? '#cfcfcf' : '#7a7a7a';
+        bctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+      }
+    }
+  }
+  const albedo = new THREE.CanvasTexture(albedoCanvas);
+  albedo.colorSpace = THREE.SRGBColorSpace;
+  albedo.wrapS = THREE.RepeatWrapping;
+  albedo.wrapT = THREE.RepeatWrapping;
+  albedo.repeat.set(6, 6);
+  albedo.anisotropy = Math.min(8, maxAnisotropy);
+
+  const bump = new THREE.CanvasTexture(bumpCanvas);
+  bump.wrapS = THREE.RepeatWrapping;
+  bump.wrapT = THREE.RepeatWrapping;
+  bump.repeat.set(6, 6);
+  bump.anisotropy = Math.min(8, maxAnisotropy);
+  return { albedo, bump };
+}
+
+export function createCeramicSatinTexture(maxAnisotropy = 8): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#9e9e9e';
+    ctx.fillRect(0, 0, size, size);
+    let seed = 8821;
+    for (let i = 0; i < 4200; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const x = seed % size;
+      const y = (seed >>> 8) % size;
+      const v = 128 + ((seed >>> 22) % 64);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
   tex.anisotropy = Math.min(8, maxAnisotropy);
   return tex;
 }
@@ -309,6 +454,10 @@ export function initShowroomBundle(renderer: THREE.WebGLRenderer): ShowroomTextu
   const castBump = createCastMetalBumpTexture(maxAniso);
   const brushedMetal = createBrushedMetalTexture(maxAniso);
   const machinedMetal = createMachinedSteelTexture(maxAniso);
+  const anisotropicSwirl = createAnisotropicSwirlTexture(maxAniso);
+  const knurledMetal = createKnurledMetalTexture(maxAniso);
+  const carbon = createCarbonWeaveTextures(maxAniso);
+  const ceramicSatin = createCeramicSatinTexture(maxAniso);
   const radiatorFins = createRadiatorFinsTexture(maxAniso);
   const copperWinding = createCopperWindingTexture(maxAniso);
   const blowerRibs = createRibbedBlowerTexture(maxAniso);
@@ -320,6 +469,11 @@ export function initShowroomBundle(renderer: THREE.WebGLRenderer): ShowroomTextu
     castBump,
     brushedMetal,
     machinedMetal,
+    anisotropicSwirl,
+    knurledMetal,
+    carbonWeaveAlbedo: carbon.albedo,
+    carbonWeaveBump: carbon.bump,
+    ceramicSatin,
     radiatorFins,
     copperWinding,
     blowerRibs,
@@ -331,6 +485,11 @@ export function initShowroomBundle(renderer: THREE.WebGLRenderer): ShowroomTextu
       castBump.dispose();
       brushedMetal.dispose();
       machinedMetal.dispose();
+      anisotropicSwirl.dispose();
+      knurledMetal.dispose();
+      carbon.albedo.dispose();
+      carbon.bump.dispose();
+      ceramicSatin.dispose();
       radiatorFins.dispose();
       copperWinding.dispose();
       blowerRibs.dispose();
@@ -340,6 +499,58 @@ export function initShowroomBundle(renderer: THREE.WebGLRenderer): ShowroomTextu
       envTex.dispose();
     },
   };
+}
+
+export function applySurfaceGrainToMaterial(
+  mat: THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial,
+  bundle: ShowroomTextureBundle,
+  grain: SurfaceGrainKind,
+): void {
+  if (grain !== 'carbon-weave' && mat.map === bundle.carbonWeaveAlbedo) {
+    mat.map = null;
+  }
+  if (grain === 'none') {
+    mat.bumpMap = null;
+    mat.bumpScale = 0;
+    mat.roughnessMap = null;
+    return;
+  }
+  if (grain === 'brushed') {
+    mat.bumpMap = bundle.brushedMetal;
+    mat.bumpScale = 0.006;
+    mat.roughnessMap = bundle.brushedMetal;
+    return;
+  }
+  if (grain === 'machined-swirl') {
+    mat.bumpMap = bundle.anisotropicSwirl;
+    mat.bumpScale = 0.008;
+    mat.roughnessMap = bundle.anisotropicSwirl;
+    return;
+  }
+  if (grain === 'cast-sand') {
+    mat.bumpMap = bundle.castBump;
+    mat.bumpScale = 0.015;
+    mat.roughnessMap = null;
+    return;
+  }
+  if (grain === 'knurled') {
+    mat.bumpMap = bundle.knurledMetal;
+    mat.bumpScale = 0.018;
+    mat.roughnessMap = bundle.knurledMetal;
+    return;
+  }
+  if (grain === 'carbon-weave') {
+    mat.map = bundle.carbonWeaveAlbedo;
+    mat.bumpMap = bundle.carbonWeaveBump;
+    mat.bumpScale = 0.012;
+    mat.roughnessMap = bundle.carbonWeaveBump;
+    return;
+  }
+  if (grain === 'ceramic-satin') {
+    mat.bumpMap = bundle.ceramicSatin;
+    mat.bumpScale = 0.007;
+    mat.roughnessMap = bundle.ceramicSatin;
+  }
 }
 
 export function configureShowroomLighting(

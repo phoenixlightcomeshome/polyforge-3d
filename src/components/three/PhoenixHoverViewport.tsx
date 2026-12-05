@@ -426,8 +426,13 @@ export function PhoenixHoverViewport({
     disposables.push(shroudGeo, hubGeo, bladeGeo, dishGeo);
 
     nacellePositions.forEach(([nx, ny, nz], idx) => {
-      // Outrigger strut arm connecting craft hull to nacelle ring
-      addBox(craftGroup, [Math.abs(nx) - 0.65, 0.18, 0.34], [nx * 0.56, ny + 0.05, nz], titaniumMat);
+      // Outrigger strut arm connecting craft hull sponson (x=±0.88) flush to outer nacelle shroud wall (|nx|-0.70)
+      const sign = nx < 0 ? -1 : 1;
+      const innerAnchorX = sign * 0.88;
+      const outerAnchorX = nx - sign * 0.7;
+      const armLen = Math.max(0.18, Math.abs(outerAnchorX - innerAnchorX));
+      const armCenterX = (innerAnchorX + outerAnchorX) * 0.5;
+      addBox(craftGroup, [armLen, 0.16, 0.3], [armCenterX, ny, nz], titaniumMat);
 
       const nacGroup = new THREE.Group();
       nacGroup.position.set(nx, ny, nz);
@@ -473,10 +478,11 @@ export function PhoenixHoverViewport({
     });
 
     // Hardpoint Mounting Preview of Active Space Part on Starboard Structural Bay
-    const hardpointMeshGeo = new THREE.BoxGeometry(0.38, 0.24, 0.34);
+    addBox(craftGroup, [0.16, 0.09, 0.18], [1.05, 1.02, 0.45], titaniumMat);
+    const hardpointMeshGeo = new THREE.BoxGeometry(0.34, 0.22, 0.30);
     disposables.push(hardpointMeshGeo);
     const hardpointMesh = new THREE.Mesh(hardpointMeshGeo, orangeAccentMat);
-    hardpointMesh.position.set(1.06, 1.02, 0.45);
+    hardpointMesh.position.set(1.28, 1.02, 0.45);
     craftGroup.add(hardpointMesh);
 
     function syncCraftState() {
@@ -496,6 +502,7 @@ export function PhoenixHoverViewport({
       const sy = THREE.MathUtils.clamp(s.heightIn / 10, 0.18, 0.85);
       const sz = THREE.MathUtils.clamp(s.depthIn / 4, 0.12, 0.6);
       hardpointMesh.scale.set(sx, sy, sz);
+      hardpointMesh.position.x = 1.13 + 0.17 * sx + 0.004;
     }
     syncFnRef.current = syncCraftState;
     syncCraftState();

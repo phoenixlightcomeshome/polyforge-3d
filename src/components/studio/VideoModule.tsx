@@ -12,6 +12,7 @@ import {
   Sliders,
   Trash2,
 } from 'lucide-react';
+import { ParametricEngineSpec } from '../../data/parametricEngines';
 import {
   HardwareCheckResult,
   PolyForgeStudioState,
@@ -19,7 +20,11 @@ import {
   VideoQueueItem,
   VideoTrackId,
 } from '../../types/polyforgeStudio';
-import { EvaluatedSolidSpecs } from '../../utils/studioEngine';
+import {
+  EvaluatedSolidSpecs,
+  resolveStudioPreviewSubject,
+  StudioSceneSubject,
+} from '../../utils/studioEngine';
 import { StudioCameraPreset, StudioModelerViewport } from './StudioModelerViewport';
 
 interface VideoModuleProps {
@@ -27,6 +32,7 @@ interface VideoModuleProps {
   solidSpecs: EvaluatedSolidSpecs;
   hardwareCheck: HardwareCheckResult;
   onChangeState: (updater: (prev: PolyForgeStudioState) => PolyForgeStudioState) => void;
+  loadedEngineSpec?: ParametricEngineSpec;
 }
 
 const INITIAL_KEYFRAMES: VideoKeyframe[] = [
@@ -43,6 +49,7 @@ export function VideoModule({
   solidSpecs,
   hardwareCheck,
   onChangeState,
+  loadedEngineSpec,
 }: VideoModuleProps) {
   const durationSec = 10;
   const [timelinePlaying, setTimelinePlaying] = useState(false);
@@ -58,6 +65,13 @@ export function VideoModule({
   const [cameraMovePreset, setCameraMovePreset] = useState<'None' | 'Dolly' | 'Orbit' | 'Crane'>('Orbit');
   const [cameraPreset, setCameraPreset] = useState<StudioCameraPreset>('ISO');
   const [presetTrigger, setPresetTrigger] = useState(0);
+  const [sceneSubjectOverride, setSceneSubjectOverride] = useState<'auto' | StudioSceneSubject>('auto');
+  const effectiveSceneSubject = resolveStudioPreviewSubject({
+    moduleKind: 'video',
+    selectedPartId: state.selectedPartId,
+    activeSpacePartId: state.activeSpacePartId,
+    override: sceneSubjectOverride,
+  });
 
   // Fly-through waypoints
   const [waypoints, setWaypoints] = useState<Array<{ pos: [number, number, number]; target: [number, number, number] }>>([
@@ -255,6 +269,25 @@ export function VideoModule({
         <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
           <button
             type="button"
+            data-testid="video-isolation-toggle"
+            onClick={() =>
+              setSceneSubjectOverride((prev) => {
+                if (prev === 'auto') {
+                  return effectiveSceneSubject === 'space-part-only' ? 'full-studio' : 'space-part-only';
+                }
+                return 'auto';
+              })
+            }
+            className={`px-2.5 py-1.5 rounded-sm border cursor-pointer ${
+              effectiveSceneSubject === 'space-part-only'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                : 'bg-sky-500/15 border-sky-400 text-sky-200'
+            }`}
+          >
+            {effectiveSceneSubject === 'space-part-only' ? 'Solo Space Part' : 'Full SBC 350 Studio'}
+          </button>
+          <button
+            type="button"
             onClick={() => {
               const nextPlay = !timelinePlaying;
               setTimelinePlaying(nextPlay);
@@ -281,12 +314,14 @@ export function VideoModule({
             <StudioModelerViewport
               studioState={state}
               solidSpecs={solidSpecs}
+              activeEngineSpec={loadedEngineSpec}
+              sceneSubject={effectiveSceneSubject}
               viewMode="PBR"
               cameraPreset={cameraPreset}
               presetTrigger={presetTrigger}
               flythroughWaypoints={waypoints}
               flythroughPlaying={flyPlaying}
-              onSelectPart={(id) => onChangeState((prev) => ({ ...prev, selectedPartId: id }))}
+              onSelectPart={(id) => id && onChangeState((prev) => ({ ...prev, selectedPartId: id }))}
               onRegisterCapture={(fn) => {
                 captureFnRef.current = fn;
               }}

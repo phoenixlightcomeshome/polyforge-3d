@@ -1,15 +1,33 @@
 import { useMemo, useState } from 'react';
 import { Check } from 'lucide-react';
 import { MODIFY_UPGRADES, RAYS_VERIFIED_BASELINE } from '../../data/sbc350Data';
+import {
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
 import { applyUpgradesToSpec } from '../../utils/engineMath';
 import { evaluateToleranceStackAndRingGap } from '../../utils/engineSimulation';
 
 interface ModifyTabProps {
   appliedUpgradeIds: string[];
   onApplyUpgrades: (nextIds: string[]) => void;
+  loadedEngineSpec?: ParametricEngineSpec;
 }
 
-export function ModifyTab({ appliedUpgradeIds, onApplyUpgrades }: ModifyTabProps) {
+export function ModifyTab({
+  appliedUpgradeIds,
+  onApplyUpgrades,
+  loadedEngineSpec,
+}: ModifyTabProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine('SBC 350'),
+    [loadedEngineSpec],
+  );
+  const derivedEngine = useMemo(
+    () => computeEngineDerivedSpecs(effectiveEngine),
+    [effectiveEngine],
+  );
   const [stagedIds, setStagedIds] = useState<string[]>(appliedUpgradeIds);
 
   const toggleUpgrade = (id: string) => {
@@ -32,20 +50,25 @@ export function ModifyTab({ appliedUpgradeIds, onApplyUpgrades }: ModifyTabProps
       0.48 +
       (stagedIds.includes('cam') ? 0.08 : 0) +
       (stagedIds.includes('rockers') ? 0.03 : 0);
-    const strokeIn = stagedIds.includes('stroker') ? 3.75 : RAYS_VERIFIED_BASELINE.strokeIn;
-    const cylTemp = stagedIds.includes('blower') ? 225 : 205;
+    const strokeIn = stagedIds.includes('stroker')
+      ? effectiveEngine.strokeIn + 0.27
+      : effectiveEngine.strokeIn;
+    const cylTemp = stagedIds.includes('blower') || effectiveEngine.boostPsi > 0 ? 225 : 205;
     return evaluateToleranceStackAndRingGap({
-      boreIn: RAYS_VERIFIED_BASELINE.boreIn,
+      boreIn: effectiveEngine.boreIn,
       valveLiftIn: liftIn,
       coldTopRingGapIn: 0.022,
       coldSecondRingGapIn: 0.024,
       cylinderWallTempF: cylTemp,
-      gasketThicknessIn: RAYS_VERIFIED_BASELINE.gasketThicknessIn,
-      deckClearanceIn: stagedIds.includes('mill') ? 0.005 : RAYS_VERIFIED_BASELINE.deckClearanceIn,
-      rodLengthIn: RAYS_VERIFIED_BASELINE.rodLengthIn,
+      gasketThicknessIn:
+        effectiveEngine.gasketThicknessIn ?? RAYS_VERIFIED_BASELINE.gasketThicknessIn,
+      deckClearanceIn: stagedIds.includes('mill')
+        ? 0.005
+        : effectiveEngine.deckClearanceIn ?? RAYS_VERIFIED_BASELINE.deckClearanceIn,
+      rodLengthIn: effectiveEngine.rodLengthIn ?? RAYS_VERIFIED_BASELINE.rodLengthIn,
       strokeIn,
     });
-  }, [stagedIds]);
+  }, [stagedIds, effectiveEngine]);
 
   return (
     <div className="space-y-4">
@@ -53,10 +76,10 @@ export function ModifyTab({ appliedUpgradeIds, onApplyUpgrades }: ModifyTabProps
       <div className="flex flex-wrap items-center justify-between gap-4 border border-[#243244] bg-[#0e151f] rounded-md px-4 py-3">
         <div>
           <h2 className="font-mono text-xs font-semibold tracking-wider text-sky-300">
-            PERFORMANCE UPGRADE CATALOG (12 PACKAGES)
+            PERFORMANCE UPGRADE CATALOG (12 PACKAGES · ACTIVE: {effectiveEngine.name})
           </h2>
           <p className="font-mono text-[11px] text-slate-400 mt-0.5">
-            Select hardware upgrades to preview projected deltas (CONCEPT catalog prices &amp; output projections) and apply to the active SBC 350 build
+            Select hardware upgrades for {effectiveEngine.layout}-{effectiveEngine.cylinders} ({derivedEngine.displacementCid} CID · Bore {effectiveEngine.boreIn.toFixed(3)}&quot; × Stroke {effectiveEngine.strokeIn.toFixed(3)}&quot;) to preview projected deltas (CONCEPT catalog prices &amp; projections)
           </p>
         </div>
 

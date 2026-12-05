@@ -3,8 +3,18 @@ import { Download, FileCode2, FileText, Layers, Ruler, ShieldAlert } from 'lucid
 import { PolyForgeStudioState, ProjectionAngle, SheetSize } from '../../types/polyforgeStudio';
 import { EvaluatedSolidSpecs } from '../../utils/studioEngine';
 import { SPACE_PART_TEMPLATES, AEROSPACE_MATRIX_ALLOYS } from '../../data/aerospaceData';
-import { MANIFOLD_FIT_DATA, RAYS_VERIFIED_BASELINE } from '../../data/sbc350Data';
+import { MANIFOLD_FIT_DATA } from '../../data/sbc350Data';
 import { DRAWING_ROOM_CRITICAL_FEATURES } from '../../data/aeroforgeCatalog';
+import {
+  auditEngineVerification,
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import {
+  auditPartKnowledgeVerification,
+  AutoPartKnowledgeItem,
+} from '../../data/autoPartsKnowledge';
 import {
   generateDrawingRoomBlueprintSvg,
   generateFutureDrawDxf,
@@ -13,6 +23,8 @@ import { triggerTextFileDownload } from '../../utils/exportGenerators';
 
 interface FutureDrawWorkspaceProps {
   selectedEngineId?: string;
+  loadedEngineSpec?: ParametricEngineSpec;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
   studioState?: PolyForgeStudioState;
   solidSpecs?: EvaluatedSolidSpecs;
 }
@@ -67,9 +79,28 @@ export function exportSvgStringAsPng(svgMarkup: string, filename: string, width 
 
 export function FutureDrawWorkspace({
   selectedEngineId = 'SBC 350',
+  loadedEngineSpec,
+  loadedAutoPart = null,
   studioState,
   solidSpecs,
 }: FutureDrawWorkspaceProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine(selectedEngineId),
+    [loadedEngineSpec, selectedEngineId],
+  );
+  const derivedEngine = useMemo(
+    () => computeEngineDerivedSpecs(effectiveEngine),
+    [effectiveEngine],
+  );
+  const engineAudit = useMemo(
+    () => auditEngineVerification(effectiveEngine),
+    [effectiveEngine],
+  );
+  const partAudit = useMemo(
+    () => (loadedAutoPart ? auditPartKnowledgeVerification(loadedAutoPart) : null),
+    [loadedAutoPart],
+  );
+
   const [activeMenu, setActiveMenu] = useState<FutureDrawMenu>('File');
   const [infoTab, setInfoTab] = useState<FutureDrawInfoTab>('Description');
   const [sheetSize, setSheetSize] = useState<SheetSize>('A3');
@@ -80,7 +111,7 @@ export function FutureDrawWorkspace({
   const [showCenterlines, setShowCenterlines] = useState(true);
   const [showHiddenSpars, setShowHiddenSpars] = useState(true);
   const [cadBlueprintStyle, setCadBlueprintStyle] = useState(true);
-  const [customCallout, setCustomCallout] = useState('CHECK 12.763277" DERIVED APEX & FLANGE CLEARANCE');
+  const [customCallout, setCustomCallout] = useState('CHECK DERIVED APEX, STANDARDS & FLANGE CLEARANCE');
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   const activePart = useMemo(
@@ -96,9 +127,9 @@ export function FutureDrawWorkspace({
     [studioState?.activeAlloyId],
   );
 
-  const widthIn = solidSpecs?.widthIn ?? activePart.widthIn;
-  const heightIn = solidSpecs?.heightIn ?? activePart.heightIn;
-  const depthIn = solidSpecs?.depthIn ?? activePart.depthIn;
+  const widthIn = solidSpecs?.widthIn ?? (loadedAutoPart ? loadedAutoPart.dimensionsIn.lengthIn : activePart.widthIn);
+  const heightIn = solidSpecs?.heightIn ?? (loadedAutoPart ? loadedAutoPart.dimensionsIn.heightIn : activePart.heightIn);
+  const depthIn = solidSpecs?.depthIn ?? (loadedAutoPart ? loadedAutoPart.dimensionsIn.widthIn : activePart.depthIn);
   const volumeIn3 = solidSpecs?.volumeIn3 ?? Number((widthIn * heightIn * depthIn * 0.72).toFixed(2));
   const estMassLbs = Number((volumeIn3 * activeAlloy.densityLbIn3).toFixed(2));
   const areaSqIn = Math.max(0.25, widthIn * depthIn * 0.35);
@@ -108,7 +139,8 @@ export function FutureDrawWorkspace({
   );
   const cgStationIn = Number((widthIn * 0.485 + 12.4).toFixed(2));
 
-  const title = `${activePart.partNumber} · ${activePart.name} (${selectedEngineId})`;
+  const titleSubject = loadedAutoPart ? `${loadedAutoPart.partNumber} · ${loadedAutoPart.name}` : `${activePart.partNumber} · ${activePart.name}`;
+  const title = `${titleSubject} (${effectiveEngine.name})`;
 
   const svgMarkup = useMemo(
     () =>
@@ -125,8 +157,8 @@ export function FutureDrawWorkspace({
         massLbs: estMassLbs,
         safetyFactor,
         cgStationIn,
-        deckApexIn: MANIFOLD_FIT_DATA.derivedDeckApexIn,
-        engineLabel: `${selectedEngineId} + ${activePart.name}`,
+        deckApexIn: derivedEngine.deckApexIn ?? MANIFOLD_FIT_DATA.derivedDeckApexIn,
+        engineLabel: `${effectiveEngine.name} (${derivedEngine.displacementCid} CID) + ${loadedAutoPart ? loadedAutoPart.name : activePart.name}`,
       }),
     [
       title,
@@ -141,7 +173,10 @@ export function FutureDrawWorkspace({
       estMassLbs,
       safetyFactor,
       cgStationIn,
-      selectedEngineId,
+      derivedEngine.deckApexIn,
+      derivedEngine.displacementCid,
+      effectiveEngine.name,
+      loadedAutoPart,
       activePart.name,
     ],
   );
@@ -405,17 +440,25 @@ export function FutureDrawWorkspace({
                     <Layers className="w-3.5 h-3.5 shrink-0" /> LIVE MODEL + AEROSPACE ENVELOPE
                   </span>
                   <span className="text-[10px] px-1.5 py-0.5 border border-amber-500/40 text-amber-300 rounded-xs">
-                    CONCEPT / DERIVED
+                    {engineAudit.canReleaseForShop && (partAudit ? partAudit.canReleaseForShop : true)
+                      ? 'SOURCED / VERIFIED'
+                      : 'UNVERIFIED BLOCKERS'}
                   </span>
                 </div>
                 <dl className="space-y-1.5 tabular-nums">
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-400">Active Engine Assembly</dt>
-                    <dd className="text-slate-100 font-semibold text-right">{selectedEngineId} (349.85 CID Ref)</dd>
+                    <dd className="text-slate-100 font-semibold text-right">
+                      {effectiveEngine.name} ({derivedEngine.displacementCid} CID)
+                    </dd>
                   </div>
                   <div className="flex justify-between gap-3">
-                    <dt className="text-slate-400">Space Part Envelope</dt>
-                    <dd className="text-sky-300 font-semibold text-right">{activePart.name}</dd>
+                    <dt className="text-slate-400">
+                      {loadedAutoPart ? `Loaded Auto Part (${loadedAutoPart.system})` : 'Space Part Envelope'}
+                    </dt>
+                    <dd className="text-sky-300 font-semibold text-right">
+                      {loadedAutoPart ? loadedAutoPart.name : activePart.name}
+                    </dd>
                   </div>
                   <div className="flex justify-between gap-3">
                     <dt className="text-slate-400">Structural Alloy</dt>
@@ -458,13 +501,17 @@ export function FutureDrawWorkspace({
                     <div className="text-slate-100 font-bold">{depthIn.toFixed(3)} in</div>
                   </div>
                   <div className="p-2 border border-[#243244] bg-[#090e15] rounded-xs">
-                    <div className="text-[10px] text-slate-400">DERIVED APEX (SBC 350)</div>
-                    <div className="text-emerald-300 font-bold">12.763277 in</div>
+                    <div className="text-[10px] text-slate-400">DERIVED APEX ({effectiveEngine.layout}-{effectiveEngine.cylinders})</div>
+                    <div className="text-emerald-300 font-bold">
+                      {derivedEngine.deckApexIn != null ? `${derivedEngine.deckApexIn.toFixed(6)} in` : 'UNMAPPED'}
+                    </div>
                   </div>
                 </div>
                 <div className="text-[10px] text-slate-400">
-                  SBC 350 Verified Baseline: Bore {RAYS_VERIFIED_BASELINE.boreIn.toFixed(3)}&quot; × Stroke{' '}
-                  {RAYS_VERIFIED_BASELINE.strokeIn.toFixed(3)}&quot; · Head Length 500mm (19.685&quot;).
+                  {effectiveEngine.name}: Bore {effectiveEngine.boreIn.toFixed(3)}&quot; × Stroke{' '}
+                  {effectiveEngine.strokeIn.toFixed(3)}&quot; · Deck{' '}
+                  {effectiveEngine.deckHeightIn != null ? `${effectiveEngine.deckHeightIn.toFixed(3)}"` : 'UNMAPPED'} · Bore Pitch{' '}
+                  {effectiveEngine.boreSpacingIn != null ? `${effectiveEngine.boreSpacingIn.toFixed(3)}"` : 'UNMAPPED'}.
                 </div>
               </div>
             )}
@@ -509,7 +556,7 @@ export function FutureDrawWorkspace({
                     REV B (ACTIVE PROTOTYPE) — 2026-12-05
                   </div>
                   <div className="text-slate-300">
-                    Integrated live Future Draw A4–A0 projection, cam = crank × 0.5 telemetry, and 12.763277&quot; derived deck intersection apex (supersedes stale 12.765&quot;).
+                    Integrated live Future Draw A4–A0 projection, cam = crank × 0.5 telemetry, and parametric deck apex calculation ({derivedEngine.deckApexIn != null ? `${derivedEngine.deckApexIn.toFixed(6)}"` : 'UNMAPPED'}).
                   </div>
                 </div>
                 <div className="p-2 border border-[#1f2d3f] bg-[#090e15] rounded-xs space-y-1">
@@ -526,9 +573,17 @@ export function FutureDrawWorkspace({
                 <div className="text-rose-300 font-semibold">PROVENANCE &amp; RELEASE GATE NOTES</div>
                 <ul className="space-y-1.5 text-slate-300 list-disc list-inside">
                   <li>
-                    <strong className="text-rose-300">NO CAM / RELEASE FOR SHOP:</strong> Held back while Bore 4.0000&quot; physical gauge reading &amp; Weiand #7136 port spacing (Δ 0.0508&quot;) remain NEEDING RAY&apos;S MEASUREMENT.
+                    <strong className={engineAudit.canReleaseForShop ? 'text-emerald-300' : 'text-rose-300'}>
+                      {engineAudit.canReleaseForShop && (partAudit ? partAudit.canReleaseForShop : true)
+                        ? 'ENGINE SPECS VERIFIED FOR SHOP REFERENCE:'
+                        : 'NO CAM / RELEASE FOR SHOP:'}
+                    </strong>{' '}
+                    {engineAudit.summary}
+                    {partAudit && !partAudit.canReleaseForShop
+                      ? ` · Auto Part UNMAPPED: ${partAudit.unmappedSpecs.map((u) => u.label).join(', ')}`
+                      : ''}
                   </li>
-                  <li>Port spacing MUST NOT be derived from bore pitch (4.400&quot;).</li>
+                  <li>Standards: {effectiveEngine.gdtDatumStandard} · {effectiveEngine.fastenerStandard}</li>
                   <li>Standard defaults: {standard} · Units: Inches · {projection}.</li>
                 </ul>
               </div>

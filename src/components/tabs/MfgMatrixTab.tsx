@@ -1,7 +1,18 @@
-import { useState } from 'react';
-import { AlertTriangle, Download } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, Download, Lock, ShieldCheck } from 'lucide-react';
 import { MFG_MATRIX_PARTS } from '../../data/sbc350Data';
+import {
+  auditEngineVerification,
+  computeManufacturingStandardsForEngine,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import {
+  auditPartKnowledgeVerification,
+  AutoPartKnowledgeItem,
+} from '../../data/autoPartsKnowledge';
 import { generatePartsBomCsv, triggerTextFileDownload } from '../../utils/exportGenerators';
+import { generateShopBuildPacket } from '../../capabilities/draftingEngine';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
 
 const MFG_MODEL_MAP: Record<string, PreviewPartModel> = {
@@ -10,7 +21,34 @@ const MFG_MODEL_MAP: Record<string, PreviewPartModel> = {
   'mfg-3': 'orange-block',
 };
 
-export function MfgMatrixTab() {
+interface MfgMatrixTabProps {
+  loadedEngineSpec?: ParametricEngineSpec;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
+}
+
+export function MfgMatrixTab({
+  loadedEngineSpec,
+  loadedAutoPart = null,
+}: MfgMatrixTabProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine('SBC 350'),
+    [loadedEngineSpec],
+  );
+  const engineAudit = useMemo(
+    () => auditEngineVerification(effectiveEngine),
+    [effectiveEngine],
+  );
+  const partAudit = useMemo(
+    () => (loadedAutoPart ? auditPartKnowledgeVerification(loadedAutoPart) : null),
+    [loadedAutoPart],
+  );
+  const mfgStandards = useMemo(
+    () => computeManufacturingStandardsForEngine(effectiveEngine),
+    [effectiveEngine],
+  );
+  const releaseAllowed =
+    engineAudit.canReleaseForShop && (partAudit ? partAudit.canReleaseForShop : true);
+
   const [selectedMfgId, setSelectedMfgId] = useState<string>('mfg-1');
   const [confirmGateOpen, setConfirmGateOpen] = useState(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
@@ -18,6 +56,7 @@ export function MfgMatrixTab() {
   const selectedPart = MFG_MATRIX_PARTS.find((p) => p.id === selectedMfgId) ?? MFG_MATRIX_PARTS[0];
 
   const handleExportMfgPacket = () => {
+    if (!releaseAllowed) return;
     const csv = generatePartsBomCsv(
       MFG_MATRIX_PARTS.map((p) => ({
         partNumber: p.partNumber,
@@ -27,17 +66,69 @@ export function MfgMatrixTab() {
         massLbs: 15,
         threadPitch: p.process,
         torqueFtLb: p.unitCost,
-        clearanceSpec: `${p.leadTime} · ${p.vendorClass}`,
-        provenance: p.partNumber.startsWith('QF-') ? "CONCEPT / NEEDING RAY'S MEASUREMENT" : 'CONCEPT',
+        clearanceSpec: `${p.leadTime} · ${mfgStandards.cylinderBoreToleranceIn}`,
+        provenance: p.partNumber.startsWith('QF-') ? "CONCEPT / NEEDING RAY'S MEASUREMENT" : 'SOURCED',
       })),
     );
-    triggerTextFileDownload('sbc350-mfg-routing-packet.csv', csv, 'text/csv');
+    triggerTextFileDownload(
+      `${effectiveEngine.id.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-mfg-routing-packet.csv`,
+      csv,
+      'text/csv',
+    );
     setConfirmGateOpen(false);
-    setExportNotice('Exported Mfg Routing Packet (.csv) with CONCEPT / unmeasured warnings attached.');
+    setExportNotice(`Exported Mfg Routing Packet (.csv) for ${effectiveEngine.name}.`);
+  };
+
+  const handleExportShopCutHtmlPacket = () => {
+    if (!releaseAllowed) {
+      setConfirmGateOpen(true);
+      return;
+    }
+    const packet = generateShopBuildPacket({
+      engine: effectiveEngine,
+      autoPart: loadedAutoPart,
+      units: 'in',
+      revision: 'REV B',
+    });
+    triggerTextFileDownload(
+      `${effectiveEngine.id.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-shop-build-packet.html`,
+      packet.htmlDocument,
+      'text/html',
+    );
+    setConfirmGateOpen(false);
+    setExportNotice(`Exported Full Shop Build Packet (.html) for ${effectiveEngine.name}.`);
   };
 
   return (
     <div className="space-y-4">
+      {/* Parametric Release-for-Shop Verification Status */}
+      <div
+        data-testid="mfg-release-audit-banner"
+        className={`border rounded-md p-3 font-mono text-xs flex flex-wrap items-center justify-between gap-2 ${
+          releaseAllowed
+            ? 'border-emerald-500/45 bg-emerald-950/20 text-emerald-200'
+            : 'border-rose-500/60 bg-rose-950/30 text-rose-200'
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          {releaseAllowed ? (
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <Lock className="w-4 h-4 text-rose-400 shrink-0" />
+          )}
+          <span>
+            <strong>SHOP RELEASE &amp; STANDARDS AUDIT ({effectiveEngine.name}):</strong>{' '}
+            {engineAudit.summary} · {mfgStandards.cylinderBoreToleranceIn}
+            {partAudit && !partAudit.canReleaseForShop
+              ? ` · Part UNMAPPED: ${partAudit.unmappedSpecs.map((u) => u.label).join(', ')}`
+              : ''}
+          </span>
+        </div>
+        <span className="text-[10px] font-bold">
+          {releaseAllowed ? 'CAM & RELEASE ELIGIBLE' : 'HARD BLOCKED (UNVERIFIED)'}
+        </span>
+      </div>
+
       {/* Top Manufacturing Summary Strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="border border-[#243244] bg-[#0e151f] rounded-md p-4">
@@ -46,7 +137,7 @@ export function MfgMatrixTab() {
             {MFG_MATRIX_PARTS.length} ROUTED PARTS
           </div>
           <div className="font-mono text-xs text-slate-400 mt-1">
-            Lead time window: 3–5 wk each · CONCEPT estimates
+            {effectiveEngine.fitToleranceStandard}
           </div>
         </div>
 
@@ -56,7 +147,7 @@ export function MfgMatrixTab() {
             PROCESS MIX 2
           </div>
           <div className="font-mono text-xs text-slate-400 mt-1">
-            Sheet/Stamping + 5-Axis CNC/Cast Streams
+            {mfgStandards.deckFlatnessGdt}
           </div>
         </div>
 
@@ -80,20 +171,32 @@ export function MfgMatrixTab() {
           <div className="space-y-0.5">
             <div className="text-rose-200 font-semibold flex items-center gap-1.5">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-              PRE-EXPORT UNMEASURED &amp; CONCEPT GATE
+              {releaseAllowed
+                ? 'PRE-EXPORT MANUFACTURING STANDARDS CONFIRMATION'
+                : 'RELEASE FOR SHOP / CAM BLOCKED — UNVERIFIED DIMENSIONS'}
             </div>
             <div className="text-[11px] text-rose-100/90">
-              QF-* placeholders, head-gasket bolt patterns, and Weiand #7136 port spacing are CONCEPT / NEEDING RAY&apos;S MEASUREMENT — do not send for production tooling without caliper sign-off.
+              {releaseAllowed
+                ? 'Active engine and part specs are SOURCED/DERIVED. Prototype QF-* tooling entries remain tagged CONCEPT.'
+                : `No Release-for-Shop or CAM packet export while any dimension is unverified: ${[
+                    ...engineAudit.unmappedFields.map((u) => `${u.label} (${u.status})`),
+                    ...(partAudit ? partAudit.unmappedSpecs.map((u) => `${u.label} (${u.status})`) : []),
+                  ].join(', ')}`}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               data-testid="mfg-confirm-export-btn"
+              disabled={!releaseAllowed}
               onClick={handleExportMfgPacket}
-              className="px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-sm cursor-pointer"
+              className={`px-3 py-1.5 font-bold rounded-sm ${
+                releaseAllowed
+                  ? 'bg-amber-400 text-slate-950 cursor-pointer'
+                  : 'bg-[#1a2230] text-slate-500 border border-[#2a3648] cursor-not-allowed'
+              }`}
             >
-              Acknowledge &amp; Download CSV
+              {releaseAllowed ? 'Download Routing CSV' : 'Blocked (UNMAPPED Specs)'}
             </button>
             <button
               type="button"
@@ -122,6 +225,19 @@ export function MfgMatrixTab() {
                 className="inline-flex items-center gap-1 px-2.5 py-1 font-mono text-[11px] bg-sky-500/15 border border-sky-500/50 text-sky-300 hover:bg-sky-500/25 rounded-sm cursor-pointer"
               >
                 <Download className="w-3 h-3" /> Export Routing CSV
+              </button>
+              <button
+                type="button"
+                data-testid="mfg-export-build-packet-btn"
+                onClick={handleExportShopCutHtmlPacket}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 font-mono text-[11px] border rounded-sm cursor-pointer ${
+                  releaseAllowed
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-[#151c26] border-rose-500/50 text-rose-300 hover:bg-rose-950/30'
+                }`}
+              >
+                <Download className="w-3 h-3" />
+                {releaseAllowed ? 'Shop Build Packet (.html)' : 'Packet (UNMAPPED)'}
               </button>
             </div>
           </div>

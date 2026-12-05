@@ -5,6 +5,10 @@ import {
   HARDWARE_TIERS,
   MODULE_HARDWARE_MAP,
 } from '../../utils/studioEngine';
+import {
+  CapabilityDomain,
+  defaultCapabilityRegistry,
+} from '../../capabilities/capabilityRegistry';
 
 export function probeBrowserHardware(): HardwareCheckResult {
   let cpuCores: number | null = null;
@@ -269,6 +273,63 @@ export function HardwareCapabilitiesPanel({
               <div className="text-slate-300">{row.requirement}</div>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Modular Future-Tech Capability Architecture Matrix */}
+      <section
+        data-testid="capability-architecture-matrix"
+        className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden"
+      >
+        <div className="px-4 py-3 border-b border-[#243244] bg-[#101721] flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-mono text-xs font-bold text-sky-300">
+              EXTENSIBLE FUTURE-TECH ARCHITECTURE (DRAFTING · CAD · CAM · 3D RENDERING)
+            </h2>
+            <p className="font-mono text-[10px] text-slate-400">
+              Pluggable provider registry (`CapabilityRegistry`) — new kernels/renderers attach via `registerDraftingBackend()`, `registerCadKernel()`, `registerCamPostProcessor()`, `registerRenderBackend()`.
+            </p>
+          </div>
+          <span className="font-mono text-[10px] text-emerald-300 border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5">
+            {defaultCapabilityRegistry.listCapabilities().filter((c) => c.status === 'ACTIVE').length} ACTIVE ·{' '}
+            {defaultCapabilityRegistry.listCapabilities().filter((c) => c.status === 'NOT_YET_BUILT').length} PLUG-IN SLOTS
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-4 font-mono text-xs">
+          {(['drafting', 'cad', 'cam', 'rendering'] as CapabilityDomain[]).map((domain) => {
+            const caps = defaultCapabilityRegistry.listCapabilities(domain);
+            return (
+              <div key={domain} className="border border-[#243244] bg-[#0e151f] rounded-sm p-3 space-y-2">
+                <div className="text-[11px] font-bold text-slate-100 uppercase border-b border-[#1d2a3b] pb-1">
+                  {domain} Providers ({caps.length})
+                </div>
+                <div className="space-y-1.5 text-[10px]">
+                  {caps.map((cap) => (
+                    <div key={cap.id} className="p-1.5 bg-[#090d12] border border-[#1a2535] rounded-xs space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-100 font-semibold">{cap.name}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-xs border text-[9px] font-bold whitespace-nowrap ${
+                            cap.status === 'ACTIVE'
+                              ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                              : cap.status === 'APPROXIMATE'
+                                ? 'border-sky-500/50 bg-sky-950/40 text-sky-300'
+                                : 'border-amber-500/50 bg-amber-950/40 text-amber-300'
+                          }`}
+                        >
+                          {cap.status}
+                        </span>
+                      </div>
+                      <div className="text-slate-400">{cap.honestSummary}</div>
+                      {cap.extensionPoint && (
+                        <div className="text-cyan-300/80">Hook: {cap.extensionPoint}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CAMLESS_HEAD_CALLOUTS, EngineViewMode } from '../../data/sbc350Data';
 import { buildEngineAssembly, BuiltEngineAssembly } from './engineAssemblyBuilder';
+import { ParametricEngineSpec } from '../../data/parametricEngines';
 import { ProjectedCalloutPoint } from './EngineBenchViewport';
 import { detectSoftwareWebGL } from './webglUtils';
 import {
@@ -11,7 +12,7 @@ import {
 } from './showroomPbrRenderer';
 
 interface RealisticEngineViewportProps {
-  engineId: string;
+  engineId: string | ParametricEngineSpec;
   viewMode?: EngineViewMode;
   studioBg?: 'dark' | 'white';
   heightClass?: string;
@@ -36,14 +37,14 @@ export function RealisticEngineViewport({
   onCalloutsProjected,
 }: RealisticEngineViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const engineIdRef = useRef(engineId);
+  const engineIdRef = useRef<string | ParametricEngineSpec>(engineId);
   const viewModeRef = useRef<EngineViewMode>(viewMode);
   const studioBgRef = useRef<'dark' | 'white'>(studioBg);
   const showCalloutsRef = useRef<boolean>(showCallouts);
   const onSelectPartRef = useRef(onSelectPart);
   const onCalloutsProjectedRef = useRef(onCalloutsProjected);
 
-  const rebuildEngineRef = useRef<((id: string) => void) | null>(null);
+  const rebuildEngineRef = useRef<((id: string | ParametricEngineSpec) => void) | null>(null);
   const applyBgRef = useRef<(() => void) | null>(null);
   const applyModeRef = useRef<(() => void) | null>(null);
   const projectFnRef = useRef<(() => void) | null>(null);
@@ -196,7 +197,7 @@ export function RealisticEngineViewport({
     }
     applyBgRef.current = applyBackdrop;
 
-    function mountEngine(id: string) {
+    function mountEngine(id: string | ParametricEngineSpec) {
       if (assembly) {
         assembly.dispose();
         assembly = null;
@@ -276,7 +277,7 @@ export function RealisticEngineViewport({
   return (
     <div
       ref={mountRef}
-      data-testid={`realistic-engine-preview-${engineId}`}
+      data-testid={`realistic-engine-preview-${typeof engineId === 'string' ? engineId : engineId.id}`}
       className={`w-full ${heightClass} rounded-sm overflow-hidden border border-[#243244] bg-[#0b1017]`}
     />
   );

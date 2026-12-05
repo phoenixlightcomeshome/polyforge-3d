@@ -47,6 +47,16 @@ import {
 } from '../../data/aeroforgeCatalog';
 import { triggerTextFileDownload } from '../../utils/exportGenerators';
 import { VehicleCatalogBrowser } from '../shared/VehicleCatalogBrowser';
+import { AutoPartsLoaderPanel } from '../shared/AutoPartsLoaderPanel';
+import {
+  auditEngineVerification,
+  computeEngineDerivedSpecs,
+  computeManufacturingStandardsForEngine,
+  PARAMETRIC_ENGINE_PRESETS,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import { AutoPartKnowledgeItem } from '../../data/autoPartsKnowledge';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
 import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
 
@@ -92,7 +102,11 @@ const STUDIO_SECTIONS: Array<{ id: StudioSection; label: string; icon: typeof La
 interface AeroMatrixTabProps {
   selectedEngineId: string;
   selectedTransmissionId: string;
+  loadedEngineSpec?: ParametricEngineSpec;
   onSelectEngine: (engineId: string) => void;
+  onSelectEngineSpec?: (spec: ParametricEngineSpec) => void;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
+  onSelectAutoPart?: (part: AutoPartKnowledgeItem | null) => void;
   onSelectTransmission: (transId: string) => void;
   onLoadCatalogIn3d?: (engineId: string, transPairing?: string, label?: string) => void;
   onOpenDrawingRoom?: (sheetNo: string) => void;
@@ -117,29 +131,50 @@ function ProvenanceTagBadge({ tag }: { tag: ProvenanceTag }) {
 export function AeroMatrixTab({
   selectedEngineId,
   selectedTransmissionId,
+  loadedEngineSpec,
   onSelectEngine,
+  onSelectEngineSpec,
+  loadedAutoPart = null,
+  onSelectAutoPart,
   onSelectTransmission,
   onLoadCatalogIn3d,
   onOpenDrawingRoom,
 }: AeroMatrixTabProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine(selectedEngineId),
+    [loadedEngineSpec, selectedEngineId],
+  );
+  const derivedEngine = useMemo(
+    () => computeEngineDerivedSpecs(effectiveEngine),
+    [effectiveEngine],
+  );
+  const engineAudit = useMemo(
+    () => auditEngineVerification(effectiveEngine),
+    [effectiveEngine],
+  );
+  const mfgStandards = useMemo(
+    () => computeManufacturingStandardsForEngine(effectiveEngine),
+    [effectiveEngine],
+  );
+
   const [studioSection, setStudioSection] = useState<StudioSection>('overview');
   const [activeRef, setActiveRef] = useState<RefSubTab>('Materials');
-  const [nominalInput, setNominalInput] = useState('4.000');
+  const [nominalInput, setNominalInput] = useState(() => effectiveEngine.boreIn.toFixed(4));
   const [toleranceInput, setToleranceInput] = useState('0.0020');
   const [fitResult, setFitResult] = useState<ToleranceFitCheckResult>(() =>
-    evaluateToleranceFitCheck(4.0, 0.002),
+    evaluateToleranceFitCheck(effectiveEngine.boreIn, 0.002),
   );
   const [activeBlockTabId, setActiveBlockTabId] = useState<string>(ENGINE_BLOCK_7_TABS[0].id);
   const [ledgerFilter, setLedgerFilter] = useState<'ALL' | ProvenanceTag>('ALL');
   const [catalogPreview, setCatalogPreview] = useState<PreviewPartModel>('orange-block');
-  const [dynoMode, setDynoMode] = useState<'revb' | 'carb' | 'mpfi'>('carb');
+  const [dynoMode, setDynoMode] = useState<'loaded' | 'revb' | 'carb' | 'mpfi'>('loaded');
   const [axleRatio, setAxleRatio] = useState(3.73);
   const [matrixTab, setMatrixTab] = useState<AutoMatrixTabId>('manufacturers');
   const [matrixMode, setMatrixMode] = useState<AutoMatrixMode>('Library');
   const [matrixExportStatus, setMatrixExportStatus] = useState<string | null>(null);
 
   const selectedEngine =
-    AEROFORGE_ENGINES_12.find((e) => e.id === selectedEngineId) ?? AEROFORGE_ENGINES_12[0];
+    AEROFORGE_ENGINES_12.find((e) => e.id === effectiveEngine.id) ?? AEROFORGE_ENGINES_12[0];
   const selectedTrans =
     AEROFORGE_TRANSMISSIONS_20.find((t) => t.id === selectedTransmissionId) ??
     AEROFORGE_TRANSMISSIONS_20[0];
@@ -147,14 +182,14 @@ export function AeroMatrixTab({
   const selfChecks = useMemo(
     () =>
       evaluateSelfChecks({
-        camAngleSampleCrank90: calculateCrankKinematics(90, 2000, 3.48, 5.7).camAngleDeg,
-        deckApexHeightIn: MANIFOLD_FIT_DATA.derivedDeckApexIn,
+        camAngleSampleCrank90: calculateCrankKinematics(90, 2000, effectiveEngine.strokeIn, effectiveEngine.rodLengthIn ?? 5.7).camAngleDeg,
+        deckApexHeightIn: derivedEngine.deckApexIn ?? MANIFOLD_FIT_DATA.derivedDeckApexIn,
         portSpacingDerived: false,
         boltCircleScope: calculateCircularFlangeBoltPattern(3.25, 6).scope,
-        unmeasuredGapCount: MANIFOLD_FIT_DATA.measurementGaps.length,
+        unmeasuredGapCount: Math.max(MANIFOLD_FIT_DATA.measurementGaps.length, engineAudit.unmappedFields.length),
         verifiedAlloyCount: AEROSPACE_ALLOYS.length,
       }),
-    [],
+    [effectiveEngine.strokeIn, effectiveEngine.rodLengthIn, derivedEngine.deckApexIn, engineAudit.unmappedFields.length],
   );
 
   const filteredLedger =
@@ -170,11 +205,18 @@ export function AeroMatrixTab({
   };
 
   const dynoOutput =
-    dynoMode === 'revb'
-      ? { label: 'SBC 350 Rev B Prototype Tune', hp: 275, tq: 325.4, note: 'CONCEPT / prototype tune' }
-      : dynoMode === 'carb'
-        ? { label: "Ray's Verified Baseline (Carb)", hp: RAYS_VERIFIED_BASELINE.carbHp, tq: RAYS_VERIFIED_BASELINE.carbTq, note: 'SOURCED' }
-        : { label: "MPFI Projection", hp: RAYS_VERIFIED_BASELINE.mpfiHp, tq: RAYS_VERIFIED_BASELINE.mpfiTq, note: RAYS_VERIFIED_BASELINE.mpfiLabel };
+    dynoMode === 'loaded'
+      ? {
+          label: `${effectiveEngine.name} (${derivedEngine.displacementCid} CID)`,
+          hp: effectiveEngine.peakHp,
+          tq: effectiveEngine.peakTqLbFt,
+          note: engineAudit.canReleaseForShop ? 'SOURCED / VERIFIED' : `CONTAINS ${engineAudit.unmappedFields.length} UNMAPPED SPECS`,
+        }
+      : dynoMode === 'revb'
+        ? { label: 'SBC 350 Rev B Prototype Tune', hp: 275, tq: 325.4, note: 'CONCEPT / prototype tune' }
+        : dynoMode === 'carb'
+          ? { label: "Ray's Verified Baseline (Carb)", hp: RAYS_VERIFIED_BASELINE.carbHp, tq: RAYS_VERIFIED_BASELINE.carbTq, note: 'SOURCED' }
+          : { label: 'MPFI Projection', hp: RAYS_VERIFIED_BASELINE.mpfiHp, tq: RAYS_VERIFIED_BASELINE.mpfiTq, note: RAYS_VERIFIED_BASELINE.mpfiLabel };
 
   const axleTorque = dynoOutput.tq * selectedTrans.firstGear * axleRatio;
 
@@ -257,7 +299,7 @@ export function AeroMatrixTab({
                 </p>
               </div>
               <span className="font-mono text-[11px] text-slate-300 tabular-nums">
-                ACTIVE PAIR: {selectedEngine.name} + {selectedTrans.id}
+                ACTIVE PAIR: {effectiveEngine.name} ({derivedEngine.displacementCid} CID) + {selectedTrans.id}
               </span>
             </div>
 
@@ -265,19 +307,29 @@ export function AeroMatrixTab({
               <div className="space-y-3 font-mono text-xs border border-[#243244] bg-[#0b1017] p-3.5 rounded-sm">
                 <div>
                   <label htmlFor="catalog-engine-select" className="block text-[10px] text-slate-400 mb-1">
-                    ENGINE CATALOG ({AEROFORGE_ENGINES_12.length} ENGINES)
+                    PARAMETRIC ENGINE LIBRARY ({PARAMETRIC_ENGINE_PRESETS.length} STANDARDS-BASED PRESETS)
                   </label>
                   <select
                     id="catalog-engine-select"
-                    value={selectedEngineId}
-                    onChange={(e) => onSelectEngine(e.target.value)}
+                    value={effectiveEngine.id}
+                    onChange={(e) => {
+                      const nextSpec = PARAMETRIC_ENGINE_PRESETS.find((p) => p.id === e.target.value);
+                      if (nextSpec && onSelectEngineSpec) {
+                        onSelectEngineSpec(nextSpec);
+                      } else {
+                        onSelectEngine(e.target.value);
+                      }
+                    }}
                     className="w-full px-2.5 py-2 bg-[#090d12] border border-[#2a3b50] text-slate-100 rounded-sm focus:outline-none focus:border-sky-400"
                   >
-                    {AEROFORGE_ENGINES_12.map((eng) => (
-                      <option key={eng.id} value={eng.id}>
-                        {eng.name} ({eng.ci} ci · {eng.hp} hp)
-                      </option>
-                    ))}
+                    {PARAMETRIC_ENGINE_PRESETS.map((eng) => {
+                      const d = computeEngineDerivedSpecs(eng);
+                      return (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.name} ({d.displacementCid} CID · {eng.peakHp} hp)
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -301,9 +353,15 @@ export function AeroMatrixTab({
 
                 <div className="pt-2 border-t border-[#1e2a3a] space-y-1 text-[11px] tabular-nums">
                   <div className="flex justify-between">
-                    <span className="text-slate-400">Selected Engine Output</span>
+                    <span className="text-slate-400">Loaded Engine Output</span>
                     <span className="text-sky-300 font-semibold">
-                      {selectedEngine.hp} hp / {selectedEngine.tq} lb-ft
+                      {effectiveEngine.peakHp} hp / {effectiveEngine.peakTqLbFt} lb-ft
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Bore Tolerance (ISO 286)</span>
+                    <span className="text-emerald-300 truncate max-w-[175px]" title={mfgStandards.cylinderBoreToleranceIn}>
+                      {mfgStandards.cylinderBoreToleranceIn}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -322,7 +380,7 @@ export function AeroMatrixTab({
                 </div>
                 <div className="divide-y divide-[#1b2736] max-h-[220px] overflow-y-auto">
                   {AEROFORGE_ENGINES_12.map((eng) => {
-                    const isSelected = eng.id === selectedEngineId;
+                    const isSelected = eng.id === effectiveEngine.id;
                     return (
                       <button
                         key={eng.id}
@@ -353,9 +411,9 @@ export function AeroMatrixTab({
               <div className="border border-[#243244] bg-[#0b1017] rounded-sm p-2.5 flex flex-col gap-2 font-mono text-[11px]">
                 <div className="flex items-center justify-between">
                   <span className="text-sky-300 font-semibold">LIVE 3D ENGINE</span>
-                  <span className="text-amber-300">{selectedEngine.name}</span>
+                  <span className="text-amber-300 truncate max-w-[190px]">{effectiveEngine.name}</span>
                 </div>
-                <RealisticEngineViewport engineId={selectedEngineId} heightClass="h-[200px]" />
+                <RealisticEngineViewport engineId={effectiveEngine} heightClass="h-[200px]" />
               </div>
             </div>
           </section>
@@ -790,22 +848,32 @@ export function AeroMatrixTab({
 
             <div className="border border-[#243244] bg-[#0e151f] rounded-md p-3.5 space-y-2.5 font-mono text-xs">
               <div className="flex items-center justify-between">
-                <span className="text-sky-300 font-semibold">LIVE ENGINE SHOWROOM (12)</span>
-                <span className="text-amber-300">{selectedEngine.name}</span>
+                <span className="text-sky-300 font-semibold">LIVE ENGINE SHOWROOM ({PARAMETRIC_ENGINE_PRESETS.length})</span>
+                <span className="text-amber-300 truncate max-w-[160px]">{effectiveEngine.name}</span>
               </div>
               <select
                 aria-label="Catalog Area 9 live engine selector"
-                value={selectedEngineId}
-                onChange={(e) => onSelectEngine(e.target.value)}
+                value={effectiveEngine.id}
+                onChange={(e) => {
+                  const found = PARAMETRIC_ENGINE_PRESETS.find((p) => p.id === e.target.value);
+                  if (found && onSelectEngineSpec) {
+                    onSelectEngineSpec(found);
+                  } else {
+                    onSelectEngine(e.target.value);
+                  }
+                }}
                 className="w-full px-2 py-1.5 bg-[#090d12] border border-[#2a3b50] text-sky-300 rounded-sm"
               >
-                {AEROFORGE_ENGINES_12.map((eng) => (
-                  <option key={eng.id} value={eng.id}>
-                    {eng.name} ({eng.ci} ci · {eng.hp} hp)
-                  </option>
-                ))}
+                {PARAMETRIC_ENGINE_PRESETS.map((eng) => {
+                  const d = computeEngineDerivedSpecs(eng);
+                  return (
+                    <option key={eng.id} value={eng.id}>
+                      {eng.name} ({d.displacementCid} cid · {eng.peakHp} hp)
+                    </option>
+                  );
+                })}
               </select>
-              <RealisticEngineViewport engineId={selectedEngineId} heightClass="h-[220px]" />
+              <RealisticEngineViewport engineId={effectiveEngine} heightClass="h-[220px]" />
 
               <div className="text-slate-400 text-[10px] pt-2 border-t border-[#1e2a3a]">
                 INDIVIDUAL PART PBR INSPECTOR
@@ -931,13 +999,16 @@ export function AeroMatrixTab({
         <section className="border border-[#243244] bg-[#0b1017] rounded-md p-4 space-y-4 font-mono text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243244] pb-3">
             <div>
-              <h3 className="text-sky-300 font-semibold">DYNO LAB &amp; POWERTRAIN ANALYZER</h3>
+              <h3 className="text-sky-300 font-semibold">
+                DYNO LAB &amp; POWERTRAIN ANALYZER — ACTIVE: {effectiveEngine.name}
+              </h3>
               <p className="text-[11px] text-slate-400">
-                Compare Prototype Rev B (275 hp), Ray&apos;s Verified Carb (385 HP), and Provisional MPFI (408 HP)
+                Reading loaded engine ({derivedEngine.displacementCid} CID · {effectiveEngine.layout}-{effectiveEngine.cylinders} · Redline {effectiveEngine.redlineRpm.toLocaleString()} RPM) alongside Ray&apos;s SBC 350 reference curves
               </p>
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               {[
+                { id: 'loaded' as const, label: `Loaded Engine (${effectiveEngine.peakHp} HP)` },
                 { id: 'revb' as const, label: 'Rev B Tune (275 HP)' },
                 { id: 'carb' as const, label: "Ray's Carb (385 HP)" },
                 { id: 'mpfi' as const, label: 'MPFI (408 HP PROVISIONAL)' },
@@ -1220,17 +1291,26 @@ export function AeroMatrixTab({
                 )}
 
                 {matrixTab === 'categories' && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {PARTS_CATEGORIES_SUMMARY.map((cat) => (
-                      <div key={cat.category} className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="text-sky-300 font-semibold">{cat.category}</span>
-                          <span className="text-emerald-300 tabular-nums">{cat.count} parts</span>
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {PARTS_CATEGORIES_SUMMARY.map((cat) => (
+                        <div key={cat.category} className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-sky-300 font-semibold">{cat.category}</span>
+                            <span className="text-emerald-300 tabular-nums">{cat.count} parts</span>
+                          </div>
+                          <div className="text-[10px] text-amber-300">{cat.standard}</div>
+                          <div className="text-[11px] text-slate-300 font-sans">{cat.featured}</div>
                         </div>
-                        <div className="text-[10px] text-amber-300">{cat.standard}</div>
-                        <div className="text-[11px] text-slate-300 font-sans">{cat.featured}</div>
-                      </div>
-                    ))}
+                      ))}
+                    </div>
+                    {onSelectAutoPart && (
+                      <AutoPartsLoaderPanel
+                        selectedAutoPartId={loadedAutoPart?.id ?? null}
+                        onSelectAutoPart={onSelectAutoPart}
+                        compact
+                      />
+                    )}
                   </div>
                 )}
 

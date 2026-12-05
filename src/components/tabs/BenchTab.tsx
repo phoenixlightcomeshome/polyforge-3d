@@ -1,33 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Play,
-  Square,
-  RotateCcw,
-  Ruler,
-  Sun,
-  Moon,
-  Tag,
-  Sparkles,
-  ScanEye,
-  Wind,
   Camera,
-  Volume2,
-  VolumeX,
-  Gauge,
-  AlertTriangle,
-  Wrench,
-  GitCompare,
   ChevronLeft,
   ChevronRight,
+  Crosshair,
+  Gauge,
+  GitCompare,
+  Layers,
+  Moon,
+  Play,
+  RotateCcw,
+  Ruler,
+  ScanEye,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Sun,
+  Tag,
+  Volume2,
+  VolumeX,
+  Wind,
+  Wrench,
+  AlertTriangle,
 } from 'lucide-react';
 import {
-  ACTIVE_ENGINE_BASELINE,
   AEROFORGE_ENGINES_12,
   CameraPreset,
   ENGINE_3D_PROFILES,
   ENGINE_PARTS,
   EngineViewMode,
 } from '../../data/sbc350Data';
+import {
+  auditEngineVerification,
+  computeEngineDerivedSpecs,
+  PARAMETRIC_ENGINE_PRESETS,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import { AutoPartKnowledgeItem } from '../../data/autoPartsKnowledge';
+import { UploadedImageAsset } from '../../data/sharedAssets';
 import { calculateCrankKinematics, CrankKinematics } from '../../utils/engineMath';
 import {
   evaluateWeiand7136HeightAudit,
@@ -56,13 +68,25 @@ import {
   EngineBenchViewport,
   MeasureReadout,
   ProjectedCalloutPoint,
+  ProjectedSpatialNode,
   StudioBackdropMode,
 } from '../three/EngineBenchViewport';
+import { AutoPartsLoaderPanel } from '../shared/AutoPartsLoaderPanel';
+import { DesignDrawerAssetUpload } from '../shared/DesignDrawerAssetUpload';
 import { QualityTier } from '../three/showroomPbrRenderer';
 
 interface BenchTabProps {
   selectedEngineId: string;
   onSelectEngine: (engineId: string) => void;
+  loadedEngineSpec?: ParametricEngineSpec;
+  onSelectEngineSpec?: (spec: ParametricEngineSpec) => void;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
+  onSelectAutoPart?: (part: AutoPartKnowledgeItem | null) => void;
+  uploadedImages?: UploadedImageAsset[];
+  onUploadImage?: (asset: UploadedImageAsset) => void;
+  onRemoveImage?: (id: string) => void;
+  activePartPhotoId?: string | null;
+  onSelectPartPhoto?: (id: string | null) => void;
   loadedGearboxId?: string;
   powertrainConfig?: {
     layout: PowertrainLayoutType;
@@ -106,6 +130,15 @@ const FAULT_MODES: FailureFaultMode[] = [
 export function BenchTab({
   selectedEngineId,
   onSelectEngine,
+  loadedEngineSpec,
+  onSelectEngineSpec,
+  loadedAutoPart = null,
+  onSelectAutoPart,
+  uploadedImages = [],
+  onUploadImage,
+  onRemoveImage,
+  activePartPhotoId = null,
+  onSelectPartPhoto,
   loadedGearboxId = 'TH350',
   powertrainConfig,
   onLiveTelemetrySync,
@@ -136,6 +169,10 @@ export function BenchTab({
   const [quality, setQuality] = useState<QualityTier>('high');
   const [showCallouts, setShowCallouts] = useState<boolean>(false);
   const [calloutPts, setCalloutPts] = useState<ProjectedCalloutPoint[]>([]);
+  const [showSpatialSpecs, setShowSpatialSpecs] = useState<boolean>(false);
+  const [spatialNodes, setSpatialNodes] = useState<ProjectedSpatialNode[]>([]);
+  const [activeSpatialNodeId, setActiveSpatialNodeId] = useState<string | null>(null);
+  const [autoPartsDrawerOpen, setAutoPartsDrawerOpen] = useState<boolean>(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('ISO');
   const [presetTrigger, setPresetTrigger] = useState(0);
   const [runCycle, setRunCycle] = useState(false);
@@ -174,9 +211,42 @@ export function BenchTab({
     }
   }, [forcedAssemblyStep]);
 
-  const [kinematics, setKinematics] = useState<CrankKinematics>(() =>
-    calculateCrankKinematics(0, 2000, 3.48, 5.7),
+  const effectiveEngineSpec = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine(selectedEngineId),
+    [loadedEngineSpec, selectedEngineId],
   );
+  const derivedEngineSpecs = useMemo(
+    () => computeEngineDerivedSpecs(effectiveEngineSpec),
+    [effectiveEngineSpec],
+  );
+  const engineAudit = useMemo(
+    () => auditEngineVerification(effectiveEngineSpec),
+    [effectiveEngineSpec],
+  );
+
+  const [kinematics, setKinematics] = useState<CrankKinematics>(() =>
+    calculateCrankKinematics(0, 2000, effectiveEngineSpec.strokeIn, effectiveEngineSpec.rodLengthIn ?? 5.7),
+  );
+
+  // Sync kinematics, RPM ceiling, and dyno baseline when active engine changes (prevents stale telemetry drift)
+  useEffect(() => {
+    const clampedRpm = Math.max(650, Math.min(cycleRpm, effectiveEngineSpec.redlineRpm));
+    if (clampedRpm !== cycleRpm) {
+      setCycleRpm(clampedRpm);
+    }
+    setKinematics((prev) =>
+      calculateCrankKinematics(
+        prev.crankAngleDeg,
+        clampedRpm,
+        effectiveEngineSpec.strokeIn,
+        effectiveEngineSpec.rodLengthIn ?? 5.7,
+      ),
+    );
+    setDynoBaseline(effectiveEngineSpec.id === 'SBC 350' ? 'ray-carb' : 'catalog');
+    // Only reset baseline/kinematics on actual engine change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveEngineSpec.id, effectiveEngineSpec.strokeIn, effectiveEngineSpec.rodLengthIn, effectiveEngineSpec.redlineRpm]);
+
   const [selectedSubPart, setSelectedSubPart] = useState<SubPartSelectionInfo | null>(null);
   const [measureActive, setMeasureActive] = useState(false);
   const [measureResetTrigger, setMeasureResetTrigger] = useState(0);
@@ -190,8 +260,8 @@ export function BenchTab({
   const [canvasWidth, setCanvasWidth] = useState(860);
 
   const activeCatalogEngine =
-    AEROFORGE_ENGINES_12.find((e) => e.id === selectedEngineId) ?? AEROFORGE_ENGINES_12[0];
-  const activeProfile = ENGINE_3D_PROFILES[selectedEngineId] ?? ENGINE_3D_PROFILES['SBC 350'];
+    AEROFORGE_ENGINES_12.find((e) => e.id === effectiveEngineSpec.id) ?? AEROFORGE_ENGINES_12[0];
+  const activeProfile = ENGINE_3D_PROFILES[effectiveEngineSpec.id] ?? ENGINE_3D_PROFILES['SBC 350'];
 
   const weiandAudit = useMemo(() => evaluateWeiand7136HeightAudit(), []);
   const faultSim = useMemo(
@@ -203,8 +273,27 @@ export function BenchTab({
     [activeFaultMode, cycleRpm, loadPct],
   );
   const coolantState = useMemo(
-    () => simulateCoolantCircuit({ rpm: cycleRpm, loadPct, baseEctF: 192, baseCoolantF: 190 }),
-    [cycleRpm, loadPct],
+    () =>
+      simulateCoolantCircuit({
+        rpm: cycleRpm,
+        loadPct,
+        baseEctF: 192,
+        baseCoolantF: 190,
+        displacementCid: derivedEngineSpecs.displacementCid,
+        cylinders: effectiveEngineSpec.cylinders,
+        boostPsi: effectiveEngineSpec.boostPsi,
+        redlineRpm: effectiveEngineSpec.redlineRpm,
+        blockMaterial: effectiveEngineSpec.blockMaterial,
+      }),
+    [
+      cycleRpm,
+      loadPct,
+      derivedEngineSpecs.displacementCid,
+      effectiveEngineSpec.cylinders,
+      effectiveEngineSpec.boostPsi,
+      effectiveEngineSpec.redlineRpm,
+      effectiveEngineSpec.blockMaterial,
+    ],
   );
   const bearingState = useMemo(
     () =>
@@ -213,39 +302,70 @@ export function BenchTab({
         loadPct,
         baseOilTempF: 200,
         baseOilPressurePsi: 45,
+        displacementCid: derivedEngineSpecs.displacementCid,
+        boostPsi: effectiveEngineSpec.boostPsi,
+        redlineRpm: effectiveEngineSpec.redlineRpm,
+        compressionRatio: effectiveEngineSpec.compressionRatio,
       }),
-    [cycleRpm, loadPct],
+    [
+      cycleRpm,
+      loadPct,
+      derivedEngineSpecs.displacementCid,
+      effectiveEngineSpec.boostPsi,
+      effectiveEngineSpec.redlineRpm,
+      effectiveEngineSpec.compressionRatio,
+    ],
   );
   const airFuelState = useMemo(
     () =>
       simulateAirflowAndFuel({
         rpm: cycleRpm,
         crankAngleDeg: kinematics.crankAngleDeg,
-        boostPsi: selectedEngineId === 'SBC 350' ? 6.5 : 0,
+        displacementCid: derivedEngineSpecs.displacementCid,
+        boostPsi: effectiveEngineSpec.boostPsi,
+        cylinders: effectiveEngineSpec.cylinders,
+        firingOrder: effectiveEngineSpec.firingOrder,
+        redlineRpm: effectiveEngineSpec.redlineRpm,
         vePct: 100,
         afr: activeFaultMode === 'Nominal' ? 12.0 : faultSim.afr,
         fuelPressurePsi: activeFaultMode === 'Nominal' ? 45 : faultSim.fuelPressurePsi,
         fuelPumpOn: true,
       }),
-    [cycleRpm, kinematics.crankAngleDeg, selectedEngineId, activeFaultMode, faultSim.afr, faultSim.fuelPressurePsi],
+    [
+      cycleRpm,
+      kinematics.crankAngleDeg,
+      derivedEngineSpecs.displacementCid,
+      effectiveEngineSpec.boostPsi,
+      effectiveEngineSpec.cylinders,
+      effectiveEngineSpec.firingOrder,
+      effectiveEngineSpec.redlineRpm,
+      activeFaultMode,
+      faultSim.afr,
+      faultSim.fuelPressurePsi,
+    ],
   );
 
   const dynoCurve = useMemo(
     () =>
       generateModeledDynoCurve({
         baselineId: dynoBaseline,
-        redlineRpm: dynoBaseline === 'rev-b' ? appliedSpec.redlineRpm : 6200,
+        redlineRpm:
+          dynoBaseline === 'rev-b'
+            ? appliedSpec.redlineRpm
+            : dynoBaseline === 'catalog'
+              ? effectiveEngineSpec.redlineRpm
+              : 6200,
         peakHpOverride:
           dynoBaseline === 'rev-b'
             ? appliedSpec.horsepower
             : dynoBaseline === 'catalog'
-              ? activeCatalogEngine.hp
+              ? effectiveEngineSpec.peakHp
               : undefined,
         peakTorqueOverride:
           dynoBaseline === 'rev-b'
             ? appliedSpec.torqueLbFt
             : dynoBaseline === 'catalog'
-              ? activeCatalogEngine.tq
+              ? effectiveEngineSpec.peakTqLbFt
               : undefined,
         faultMode: activeFaultMode,
       }),
@@ -254,8 +374,9 @@ export function BenchTab({
       appliedSpec.horsepower,
       appliedSpec.torqueLbFt,
       appliedSpec.redlineRpm,
-      activeCatalogEngine.hp,
-      activeCatalogEngine.tq,
+      effectiveEngineSpec.redlineRpm,
+      effectiveEngineSpec.peakHp,
+      effectiveEngineSpec.peakTqLbFt,
       activeFaultMode,
     ],
   );
@@ -491,6 +612,44 @@ export function BenchTab({
 
             <button
               type="button"
+              data-testid="bench-spatial-specs-toggle"
+              onClick={() => {
+                setShowSpatialSpecs((v) => {
+                  const next = !v;
+                  if (!next) setActiveSpatialNodeId(null);
+                  return next;
+                });
+              }}
+              aria-pressed={showSpatialSpecs}
+              title="Display engine specifications, standards, and subsystem functionality right on the 3D engine locations"
+              className={`inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] rounded-sm border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showSpatialSpecs
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-semibold'
+                  : 'bg-[#0b1017] border-[#253346] text-emerald-300 hover:border-emerald-400/60'
+              }`}
+            >
+              <Crosshair className="w-3 h-3" />
+              SPATIAL SPECS
+            </button>
+
+            <button
+              type="button"
+              data-testid="bench-autoparts-toggle"
+              onClick={() => setAutoPartsDrawerOpen((o) => !o)}
+              aria-pressed={autoPartsDrawerOpen}
+              title="Browse & load verified parts across all 10 automobile systems into 3D"
+              className={`inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] rounded-sm border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                autoPartsDrawerOpen || loadedAutoPart
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-semibold'
+                  : 'bg-[#0b1017] border-[#253346] text-sky-300 hover:border-sky-400/60'
+              }`}
+            >
+              <Layers className="w-3 h-3" />
+              PARTS (10 SYS)
+            </button>
+
+            <button
+              type="button"
               onClick={() => setStudioBg((prev) => (prev === 'dark' ? 'white' : 'dark'))}
               title="Toggle Dark Bench / White Studio background"
               className={`inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] rounded-sm border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -524,7 +683,7 @@ export function BenchTab({
               data-testid="bench-photoref-toggle"
               onClick={() => setShowPhotoRef((prev) => !prev)}
               aria-pressed={showPhotoRef}
-              title="Compare against Ray's real camless SBC 350 hot-rod reference photo"
+              title="Compare against Ray's SBC 350 photo or uploaded part/reference photos"
               className={`inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] rounded-sm border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 showPhotoRef
                   ? 'bg-rose-400 text-slate-950 border-rose-300 font-semibold'
@@ -564,35 +723,55 @@ export function BenchTab({
           </div>
         </div>
 
-        {/* Live Engine Type Selector Strip (All 12 Packet 3 Engines Selectable Live) */}
+        {/* Live Parametric Engine Selector Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-[#1c2838] bg-[#0c131d] font-mono text-[11px]">
           <div className="flex items-center gap-2">
             <label htmlFor="bench-engine-select" className="text-slate-400">
-              LIVE ENGINE TYPE (12):
+              PARAMETRIC ENGINE:
             </label>
             <select
               id="bench-engine-select"
               data-testid="bench-engine-select"
-              value={selectedEngineId}
+              value={effectiveEngineSpec.id}
               onChange={(e) => {
-                onSelectEngine(e.target.value);
+                const preset = resolveParametricEngine(e.target.value);
+                onSelectEngine(preset.id);
+                onSelectEngineSpec?.(preset);
                 setSelectedSubPart(null);
               }}
               className="px-2.5 py-1 bg-[#090d12] border border-[#2a3b50] text-sky-300 font-semibold rounded-sm focus:outline-none focus:border-sky-400"
             >
-              {AEROFORGE_ENGINES_12.map((eng) => (
+              {PARAMETRIC_ENGINE_PRESETS.map((eng) => (
                 <option key={eng.id} value={eng.id}>
-                  {eng.name} ({eng.ci} ci · {eng.hp} hp)
+                  {eng.name} ({computeEngineDerivedSpecs(eng).displacementCid} ci · {eng.layout}-{eng.cylinders})
                 </option>
               ))}
+              {!PARAMETRIC_ENGINE_PRESETS.some((p) => p.id === effectiveEngineSpec.id) && (
+                <option value={effectiveEngineSpec.id}>
+                  {effectiveEngineSpec.name} ({derivedEngineSpecs.displacementCid} ci · Custom Loaded)
+                </option>
+              )}
             </select>
+            <span
+              data-testid="bench-engine-verification-pill"
+              className={`px-1.5 py-0.5 text-[9px] rounded-xs border ${
+                engineAudit.canReleaseForShop
+                  ? 'border-emerald-500/50 bg-emerald-950/30 text-emerald-300'
+                  : 'border-rose-500/60 bg-rose-950/35 text-rose-300'
+              }`}
+            >
+              {engineAudit.canReleaseForShop
+                ? 'ALL SPECS SOURCED/DERIVED'
+                : `${engineAudit.unmappedFields.length} UNMAPPED · CAM LOCKED`}
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-slate-400">
             <span className="text-amber-300 font-semibold">
-              {powertrainConfig?.layout ?? 'V8'} ({powertrainConfig?.bankAngleDeg ?? 90}°) · Gearbox:{' '}
+              {effectiveEngineSpec.layout}-{effectiveEngineSpec.cylinders} ({effectiveEngineSpec.bankAngleDeg}°) ·{' '}
+              {effectiveEngineSpec.boreIn.toFixed(3)}&quot; × {effectiveEngineSpec.strokeIn.toFixed(3)}&quot; · Gearbox:{' '}
               {loadedGearboxId}
             </span>
-            <span className="truncate max-w-[360px]">· {activeProfile.description}</span>
+            <span className="truncate max-w-[300px]">· {effectiveEngineSpec.notes || activeProfile.description}</span>
           </div>
         </div>
 
@@ -748,45 +927,87 @@ export function BenchTab({
           </div>
         )}
 
-        {/* Optional Side-by-Side Photo Reference Comparison Strip */}
-        {showPhotoRef && (
-          <div
-            data-testid="bench-photo-ref-panel"
-            className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-3 p-3 border-b border-[#243244] bg-[#0b121b]"
-          >
-            <img
-              src="/assets/aistudio/4751_16_o7og_8441df2f.webp"
-              alt="Ray's real camless SBC 350 hot rod visual truth reference"
-              className="w-full h-40 object-cover rounded-sm border border-[#2c3f57]"
-            />
-            <div className="font-mono text-[11px] space-y-1.5">
-              <div className="flex items-center justify-between border-b border-[#1d2b3c] pb-1">
-                <span className="text-rose-300 font-semibold">
-                  VISUAL TRUTH AUDIT — RAY&apos;S REAL CAMLESS SBC 350 PHOTO
-                </span>
-                <span className="text-[10px] text-emerald-300">SOURCED VISUAL SPEC</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-slate-300 text-[10px]">
-                <div>• 16 vertical overhead solenoids (E-I-I-E-E-I-I-E), base coil springs, blue caps, black top rails</div>
-                <div>• Weiand #7136 ribbed 6-71 blower + forward polished horn + twin-barrel bugcatcher + braided AN lines</div>
-                <div>• Slotted front crank hub stator w/ visible copper windings + vented 8-ribbed copper alternator + belt</div>
-                <div>• Chevy Orange block, round billet front timing cover, water pump, thermostat neck, finned front radiator</div>
-              </div>
-              <div className="text-[10px] text-amber-300 pt-0.5">
-                {weiandAudit.note}
+        {/* Optional Side-by-Side Photo Reference Comparison Strip (Ray's Baseline + Uploaded Part/Ref Photos) */}
+        {showPhotoRef && (() => {
+          const activeUploadedPhoto = uploadedImages.find((img) => img.id === activePartPhotoId) ?? null;
+          const imgSrc = activeUploadedPhoto
+            ? activeUploadedPhoto.dataUrl
+            : '/assets/aistudio/4751_16_o7og_8441df2f.webp';
+          return (
+            <div
+              data-testid="bench-photo-ref-panel"
+              className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-3 p-3 border-b border-[#243244] bg-[#0b121b]"
+            >
+              <img
+                src={imgSrc}
+                alt={activeUploadedPhoto ? activeUploadedPhoto.name : "Ray's real camless SBC 350 hot rod visual truth reference"}
+                className="w-full h-40 object-cover rounded-sm border border-[#2c3f57]"
+              />
+              <div className="font-mono text-[11px] space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1d2b3c] pb-1">
+                  <span className="text-rose-300 font-semibold">
+                    {activeUploadedPhoto
+                      ? `UPLOADED REF PHOTO — ${activeUploadedPhoto.name}`
+                      : "VISUAL TRUTH AUDIT — RAY'S REAL CAMLESS SBC 350 PHOTO"}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {uploadedImages.length > 0 && onSelectPartPhoto && (
+                      <select
+                        aria-label="Select reference photo"
+                        value={activePartPhotoId ?? ''}
+                        onChange={(e) => onSelectPartPhoto(e.target.value || null)}
+                        className="px-1.5 py-0.5 bg-[#090d12] border border-[#2a3b50] text-slate-200 rounded-sm text-[10px]"
+                      >
+                        <option value="">Ray SBC 350 Baseline Photo</option>
+                        {uploadedImages.map((im) => (
+                          <option key={im.id} value={im.id}>
+                            {im.name} ({im.category})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="text-[10px] text-emerald-300">
+                      {activeUploadedPhoto ? 'USER UPLOADED REF' : 'SOURCED VISUAL SPEC'}
+                    </span>
+                  </div>
+                </div>
+                {activeUploadedPhoto ? (
+                  <div className="text-[10px] text-slate-300 space-y-1">
+                    <div>
+                      Source Drawer: {activeUploadedPhoto.uploadedFrom} · Category: {activeUploadedPhoto.category} ·{' '}
+                      {activeUploadedPhoto.width ?? '?'}×{activeUploadedPhoto.height ?? '?'}px
+                    </div>
+                    <div className="text-slate-400">
+                      Comparing uploaded reference photo side-by-side with live parametric 3D model ({effectiveEngineSpec.name}).
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-slate-300 text-[10px]">
+                      <div>• 16 vertical overhead solenoids (E-I-I-E-E-I-I-E), base coil springs, blue caps, black top rails</div>
+                      <div>• Weiand #7136 ribbed 6-71 blower + forward polished horn + twin-barrel bugcatcher + braided AN lines</div>
+                      <div>• Slotted front crank hub stator w/ visible copper windings + vented 8-ribbed copper alternator + belt</div>
+                      <div>• Chevy Orange block, round billet front timing cover, water pump, thermostat neck, finned front radiator</div>
+                    </div>
+                    <div className="text-[10px] text-amber-300 pt-0.5">
+                      {weiandAudit.note}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* 3D Canvas Container */}
         <div ref={canvasWrapRef} className="relative h-[430px] lg:h-[465px] bg-[#090e14]">
           <EngineBenchViewport
-            selectedEngineId={selectedEngineId}
+            selectedEngineId={effectiveEngineSpec}
             viewMode={viewMode}
             studioBg={studioBg}
             quality={quality}
             showCallouts={showCallouts}
+            showSpatialSpecs={showSpatialSpecs}
             cameraPreset={cameraPreset}
             presetTrigger={presetTrigger}
             selectedPartId={selectedPartId}
@@ -809,6 +1030,7 @@ export function BenchTab({
             measureResetTrigger={measureResetTrigger}
             onMeasureUpdate={setMeasureReadout}
             onCalloutsProjected={setCalloutPts}
+            onSpatialNodesProjected={setSpatialNodes}
           />
 
           {/* Projected 3D Callout Leader Lines Overlay */}
@@ -902,9 +1124,113 @@ export function BenchTab({
             );
           })()}
 
+          {/* Spatial Specs & Functionality Interactive Pins Overlay */}
+          {showSpatialSpecs && spatialNodes.length > 0 && (() => {
+            const activeNode =
+              spatialNodes.find((n) => n.id === activeSpatialNodeId) ??
+              spatialNodes[0];
+            return (
+              <div
+                data-testid="bench-spatial-specs-overlay"
+                className="absolute inset-0 pointer-events-none overflow-hidden"
+              >
+                {spatialNodes.map((node) => {
+                  if (!node.visible) return null;
+                  const isActive = activeNode?.id === node.id;
+                  const hasUnmapped = node.specs.some(
+                    (s) => s.provenance === 'UNMAPPED' || s.provenance === "NEEDING RAY'S MEASUREMENT",
+                  );
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      data-testid={`spatial-pin-${node.id}`}
+                      onClick={() => {
+                        setActiveSpatialNodeId(node.id);
+                        onSelectPart(node.partId);
+                      }}
+                      style={{
+                        left: `${Math.min(Math.max(48, node.sx), Math.max(120, canvasWidth - 95))}px`,
+                        top: `${Math.min(Math.max(36, node.sy), 390)}px`,
+                      }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto px-2 py-0.5 rounded-sm border font-mono text-[9px] font-bold shadow cursor-pointer transition-colors ${
+                        isActive
+                          ? 'bg-emerald-400 text-slate-950 border-white'
+                          : hasUnmapped
+                            ? 'bg-rose-950/95 text-rose-200 border-rose-400 hover:bg-rose-900'
+                            : 'bg-[#0b1017]/95 text-emerald-300 border-emerald-500/70 hover:border-emerald-300'
+                      }`}
+                    >
+                      {node.title}
+                    </button>
+                  );
+                })}
+
+                {activeNode && (
+                  <div
+                    data-testid="bench-spatial-spec-card"
+                    className="pointer-events-auto absolute right-3 top-3 w-[315px] max-w-[92%] bg-[#090e15]/95 border border-emerald-400/70 rounded-sm p-2.5 font-mono text-[10px] space-y-1.5 shadow-xl"
+                  >
+                    <div className="flex items-start justify-between gap-2 border-b border-[#1f2e40] pb-1">
+                      <div>
+                        <div className="text-emerald-300 font-bold">{activeNode.title}</div>
+                        <div className="text-[9px] text-amber-300">{activeNode.subsystem}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowSpatialSpecs(false)}
+                        className="text-slate-400 hover:text-slate-200 text-[9px] cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      {activeNode.specs.map((sp) => (
+                        <div key={sp.label} className="flex items-center justify-between gap-2 text-[10px]">
+                          <span className="text-slate-300">{sp.label}</span>
+                          <div className="flex items-center gap-1 tabular-nums">
+                            <span
+                              className={
+                                sp.provenance === 'UNMAPPED' || sp.provenance === "NEEDING RAY'S MEASUREMENT"
+                                  ? 'text-rose-300 font-bold'
+                                  : 'text-sky-200 font-semibold'
+                              }
+                            >
+                              {sp.value}
+                            </span>
+                            <span
+                              className={`px-1 py-0.5 text-[8px] rounded-xs border ${
+                                sp.provenance === 'SOURCED'
+                                  ? 'border-emerald-500/40 text-emerald-300'
+                                  : sp.provenance === 'DERIVED'
+                                    ? 'border-sky-500/40 text-sky-300'
+                                    : 'border-rose-500/50 text-rose-300'
+                              }`}
+                            >
+                              {sp.provenance}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="p-1.5 bg-[#0e1622] border border-[#1f2e40] rounded-xs text-[9px] text-amber-200">
+                      STD: {activeNode.standardNote}
+                    </div>
+                    <div className="p-1.5 bg-[#0c141d] border border-emerald-500/30 rounded-xs text-[9px] text-slate-200 leading-relaxed">
+                      <span className="text-emerald-300 font-semibold">HOW IT WORKS: </span>
+                      {activeNode.functionSummary}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Showroom Corner Tag (minimal top-left indicator) */}
           <div className="absolute left-3 top-3 bg-[#0d141d]/95 border border-[#243244] px-2.5 py-1 rounded-sm pointer-events-none font-mono text-[10px] text-slate-300">
-            {activeCatalogEngine.name} · {quality === 'high' ? 'Studio High HDRI' : 'Balanced'} · Click any part to inspect
+            {effectiveEngineSpec.name} · {quality === 'high' ? 'Studio High HDRI' : 'Balanced'} · Click any part or SPATIAL SPECS
           </div>
 
           {measureActive && (
@@ -1000,6 +1326,21 @@ export function BenchTab({
             </div>
           )}
         </div>
+
+        {/* 10-Domain Automobile Parts Knowledge Drawer (Load Any Verified Part into 3D) */}
+        {(autoPartsDrawerOpen || loadedAutoPart) && onSelectAutoPart && (
+          <div className="border-t border-sky-500/40 bg-[#080d14] p-3">
+            <AutoPartsLoaderPanel
+              selectedAutoPartId={loadedAutoPart?.id ?? null}
+              onSelectAutoPart={onSelectAutoPart}
+              onLocateOnEngine={(assemblyPartId) => {
+                onSelectPart(assemblyPartId);
+                setShowSpatialSpecs(true);
+              }}
+              compact
+            />
+          </div>
+        )}
 
         {/* Part D4: Step-by-Step Bolt-by-Bolt Assembly Drawer (below 3D viewport so highlight & torque specs show together) */}
         {assemblyOpen && (
@@ -1383,9 +1724,9 @@ export function BenchTab({
               id="cycle-rpm-slider"
               type="range"
               min={650}
-              max={6200}
+              max={Math.max(5500, effectiveEngineSpec.redlineRpm)}
               step={50}
-              value={cycleRpm}
+              value={Math.min(cycleRpm, Math.max(5500, effectiveEngineSpec.redlineRpm))}
               onChange={(e) => setCycleRpm(Number(e.target.value))}
               className="cad-slider w-full"
             />
@@ -1588,12 +1929,12 @@ export function BenchTab({
         </div>
       </div>
 
-      {/* Right Column: Active Engine Readout + Clickable Parts List & Detail Inspector */}
+      {/* Right Column: Active Engine Readout + Clickable Parts List + Photo Uploads */}
       <div className="flex flex-col gap-4">
         <section className="border border-[#243244] bg-[#0e151f] rounded-md p-4">
           <div className="flex items-center justify-between border-b border-[#243244] pb-2.5 mb-3">
             <h2 className="font-mono text-xs font-semibold tracking-wider text-sky-300">
-              {ACTIVE_ENGINE_BASELINE.designation}
+              {effectiveEngineSpec.name.toUpperCase()}
             </h2>
             {appliedSpec.appliedCount > 0 && (
               <span className="font-mono text-[11px] text-emerald-400">
@@ -1605,52 +1946,80 @@ export function BenchTab({
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-xs">
             <div>
               <dt className="text-[10px] text-slate-400">CONFIGURATION</dt>
-              <dd className="text-slate-100 font-medium">{ACTIVE_ENGINE_BASELINE.architecture}</dd>
+              <dd className="text-slate-100 font-medium">
+                {effectiveEngineSpec.layout}-{effectiveEngineSpec.cylinders} ({effectiveEngineSpec.bankAngleDeg}°)
+              </dd>
             </div>
             <div>
               <dt className="text-[10px] text-slate-400">DISPLACEMENT</dt>
               <dd className="text-slate-100 font-medium tabular-nums">
-                {ACTIVE_ENGINE_BASELINE.displacementCi} ci
+                {derivedEngineSpecs.displacementCid} ci ({derivedEngineSpecs.displacementLiters}L)
               </dd>
             </div>
             <div>
-              <dt className="text-[10px] text-slate-400">COMPRESSION</dt>
+              <dt className="text-[10px] text-slate-400">BORE × STROKE</dt>
               <dd className="text-slate-100 font-medium tabular-nums">
-                {ACTIVE_ENGINE_BASELINE.compressionBaseline} compression
+                {effectiveEngineSpec.boreIn.toFixed(3)}&quot; × {effectiveEngineSpec.strokeIn.toFixed(3)}&quot;
               </dd>
             </div>
             <div>
               <dt className="text-[10px] text-slate-400">PEAK POWER</dt>
               <dd className="text-sky-300 font-semibold tabular-nums">
-                {appliedSpec.horsepower} hp
+                {effectiveEngineSpec.id === 'SBC 350' ? appliedSpec.horsepower : effectiveEngineSpec.peakHp} hp
               </dd>
             </div>
-            <div className="col-span-2">
+            <div>
               <dt className="text-[10px] text-slate-400">PEAK TORQUE</dt>
               <dd className="text-slate-100 font-medium tabular-nums">
-                {appliedSpec.torqueLbFt.toFixed(1)} lb-ft @ 3,700 rpm
+                {(effectiveEngineSpec.id === 'SBC 350' ? appliedSpec.torqueLbFt : effectiveEngineSpec.peakTqLbFt).toFixed(1)} lb-ft
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[10px] text-slate-400">DECK / QUENCH</dt>
+              <dd className="text-emerald-300 font-medium tabular-nums">
+                {effectiveEngineSpec.deckHeightIn != null ? `${effectiveEngineSpec.deckHeightIn.toFixed(3)}"` : 'UNMAPPED'} /{' '}
+                {derivedEngineSpecs.quenchIn != null ? `${derivedEngineSpecs.quenchIn.toFixed(3)}"` : 'UNMAPPED'}
               </dd>
             </div>
             <div className="col-span-2">
-              <dt className="text-[10px] text-slate-400">FIRING ORDER</dt>
+              <dt className="text-[10px] text-slate-400">FIRING ORDER &amp; INDUCTION</dt>
               <dd className="text-slate-100 font-medium tabular-nums">
-                firing order {ACTIVE_ENGINE_BASELINE.firingOrder}
+                {effectiveEngineSpec.firingOrder} · {effectiveEngineSpec.inductionLabel}
               </dd>
             </div>
           </dl>
 
-          {selectedEngineId !== 'SBC 350' && (
-            <div
-              data-testid="bench-catalog-engine-readout"
-              className="mt-3 pt-2.5 border-t border-[#243244] font-mono text-[11px] flex items-center justify-between text-amber-300"
-            >
-              <span>VIEWPORT: {activeCatalogEngine.name}</span>
-              <span className="tabular-nums">
-                {activeCatalogEngine.ci} ci · {activeCatalogEngine.hp} hp
-              </span>
-            </div>
-          )}
+          <div
+            data-testid="bench-engine-audit-status"
+            className={`mt-3 pt-2 border-t border-[#243244] font-mono text-[10px] flex items-center gap-1.5 ${
+              engineAudit.canReleaseForShop ? 'text-emerald-300' : 'text-rose-300'
+            }`}
+          >
+            {engineAudit.canReleaseForShop ? (
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{engineAudit.summary}</span>
+          </div>
         </section>
+
+        {onUploadImage && (
+          <DesignDrawerAssetUpload
+            title="WORKBENCH PART & REF PHOTO UPLOADS"
+            uploadedImages={uploadedImages}
+            activeImageId={activePartPhotoId}
+            defaultCategory="part-photo"
+            uploadedFrom="bench"
+            onUploadImage={onUploadImage}
+            onSelectImage={(id) => {
+              onSelectPartPhoto?.(id);
+              if (id) setShowPhotoRef(true);
+            }}
+            onRemoveImage={onRemoveImage}
+            compact
+          />
+        )}
 
         <section className="flex-1 flex flex-col border border-[#243244] bg-[#0e151f] rounded-md overflow-hidden">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-[#243244] bg-[#111925]">

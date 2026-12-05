@@ -14,7 +14,9 @@ export type TabId =
   | 'polyforge-studio'
   | 'aerospace-studio'
   | 'drawing-room'
-  | 'builds';
+  | 'builds'
+  | 'library-matrix'
+  | 'living-stage';
 
 export interface NavTabDef {
   id: TabId;

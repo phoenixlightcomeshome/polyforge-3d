@@ -6,6 +6,11 @@ import {
   POWERTRAIN_PRESETS,
   PowertrainLayoutType,
 } from '../../data/aeroforgeCatalog';
+import {
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
 import { calculatePowertrainDisplacement } from '../../utils/engineSimulation';
 import { RealisticPartViewport } from '../three/RealisticPartViewport';
 import { VehicleCatalogBrowser } from '../shared/VehicleCatalogBrowser';
@@ -26,6 +31,7 @@ export interface DrivetrainPowertrainProps {
     firingOrder: string;
   }) => void;
   selectedEngineId?: string;
+  loadedEngineSpec?: ParametricEngineSpec;
   loadedGearboxId?: string;
   onLoadEngineIn3d?: (engineId: string) => void;
   onLoadGearboxIn3d?: (gearboxId: string) => void;
@@ -37,12 +43,21 @@ export function DrivetrainTab({
   powertrainConfig,
   onChangePowertrainConfig,
   selectedEngineId = 'SBC 350',
+  loadedEngineSpec,
   loadedGearboxId = 'TH350',
   onLoadEngineIn3d,
   onLoadGearboxIn3d,
   onLoadCatalogIn3d,
   liveEngineSync,
 }: DrivetrainPowertrainProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine(selectedEngineId),
+    [loadedEngineSpec, selectedEngineId],
+  );
+  const derivedEngine = useMemo(
+    () => computeEngineDerivedSpecs(effectiveEngine),
+    [effectiveEngine],
+  );
   const [filterMode, setFilterMode] = useState<'ALL' | 'FLAGGED' | string>('ALL');
   const [localConfig, setLocalConfig] = useState({
     layout: 'V8' as PowertrainLayoutType,
@@ -125,7 +140,10 @@ export function DrivetrainTab({
         </div>
         <div className="flex items-center gap-3 text-[11px]">
           <span className="text-slate-300">
-            3D ENGINE: <strong className="text-sky-300">{selectedEngineId}</strong>
+            3D ENGINE: <strong className="text-sky-300">{effectiveEngine.name}</strong>{' '}
+            <span className="text-emerald-300 tabular-nums">
+              ({derivedEngine.displacementCid} CID · {effectiveEngine.peakTqLbFt} lb-ft)
+            </span>
           </span>
           <span className="text-slate-300">
             3D GEARBOX: <strong className="text-amber-300">{loadedGearboxId}</strong>
@@ -142,7 +160,7 @@ export function DrivetrainTab({
 
       {catalogExpanded && (
         <VehicleCatalogBrowser
-          selectedEngineId={selectedEngineId}
+          selectedEngineId={effectiveEngine.id}
           compact
           onLoadIn3d={(engineId, transPairing, label) => {
             onLoadCatalogIn3d?.(engineId, transPairing, label);
@@ -160,10 +178,10 @@ export function DrivetrainTab({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243244] pb-2">
             <div>
               <h2 className="text-sky-300 font-semibold">
-                POWERTRAIN ENGINE BUILDER (V6 / V8 / V10 / V12)
+                POWERTRAIN ENGINE BUILDER (V6 / V8 / V10 / V12 · SYNCED: {effectiveEngine.layout}-{effectiveEngine.cylinders})
               </h2>
               <p className="text-[10px] text-slate-400 mt-0.5">
-                Default V8 = Ray&apos;s Verified SBC 350 (349.85 CID · 90° · 1-8-4-3-6-5-7-2 · cam = crank × 0.5)
+                Loaded: {effectiveEngine.name} ({derivedEngine.displacementCid} CID · {effectiveEngine.bankAngleDeg}° · {effectiveEngine.firingOrder} · {effectiveEngine.peakTqLbFt} lb-ft vs {activeGearbox.maxTorqueLbFt} lb-ft gearbox cap)
               </p>
             </div>
             <span className="px-1.5 py-0.5 text-[10px] border border-emerald-500/40 bg-emerald-950/30 text-emerald-300 rounded-sm">

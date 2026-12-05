@@ -26,22 +26,32 @@ import {
 } from '../data/aeroforgeCatalog';
 
 describe('Modeled Dyno Curve & Pull', () => {
-  it('anchors Ray Verified Carb baseline at 385 HP / 414 TQ', () => {
+  it('anchors Ray Verified Carb baseline EXACTLY at 385 HP @ 5500 / 414.0 TQ @ 3800', () => {
     const curve = generateModeledDynoCurve({ baselineId: 'ray-carb' });
-    assert.ok(Math.abs(curve.peakHp - 385) <= 4, `expected ~385 HP, got ${curve.peakHp}`);
-    assert.ok(Math.abs(curve.peakTorqueLbFt - 414) <= 6, `expected ~414 TQ, got ${curve.peakTorqueLbFt}`);
+    assert.equal(curve.peakHp, 385);
+    assert.equal(curve.peakHpRpm, 5500);
+    assert.equal(curve.peakTorqueLbFt, 414.0);
+    assert.equal(curve.peakTorqueRpm, 3800);
     assert.equal(curve.anchorProvenance, 'Sourced');
     assert.equal(curve.curveProvenance, 'Illustrative');
     assert.ok(curve.assumptions.length >= 3);
   });
-
-  it('anchors Ray Provisional MPFI baseline at 408 HP / 431 TQ', () => {
+  it('anchors Ray Provisional MPFI baseline EXACTLY at 408 HP @ 5600 / 431.0 TQ @ 3900', () => {
     const curve = generateModeledDynoCurve({ baselineId: 'ray-mpfi' });
-    assert.ok(Math.abs(curve.peakHp - 408) <= 4);
-    assert.ok(Math.abs(curve.peakTorqueLbFt - 431) <= 6);
+    assert.equal(curve.peakHp, 408);
+    assert.equal(curve.peakHpRpm, 5600);
+    assert.equal(curve.peakTorqueLbFt, 431.0);
+    assert.equal(curve.peakTorqueRpm, 3900);
     assert.match(curve.anchorLabel, /PROVISIONAL/i);
   });
-
+  it('anchors Rev B prototype baseline EXACTLY at 275 HP @ 5500 / 325.4 TQ @ 3700', () => {
+    const curve = generateModeledDynoCurve({ baselineId: 'rev-b' });
+    assert.equal(curve.peakHp, 275);
+    assert.equal(curve.peakHpRpm, 5500);
+    assert.equal(curve.peakTorqueLbFt, 325.4);
+    assert.equal(curve.peakTorqueRpm, 3700);
+    assert.equal(curve.curveProvenance, 'Illustrative');
+  });
   it('interpolates telemetry cleanly across RPM sweep', () => {
     const curve = generateModeledDynoCurve({ baselineId: 'ray-carb' });
     const pt = evaluateDynoPullPoint(4125, curve);
@@ -61,7 +71,6 @@ describe('Coupled What-If Failure Simulation', () => {
     assert.ok(hot.coolantFlowGpm < nom.coolantFlowGpm);
     assert.ok(hot.oilPressurePsi < nom.oilPressurePsi);
   });
-
   it('flags oil & bearing thermal alerts under Low Oil Pressure', () => {
     const lowOil = simulateWhatIfFault('Low Oil Pressure', { rpm: 4000, loadPct: 75 });
     assert.equal(lowOil.alerts.oilRed, true);
@@ -69,7 +78,6 @@ describe('Coupled What-If Failure Simulation', () => {
     assert.ok(lowOil.oilPressurePsi < 20);
     assert.ok(lowOil.rodBearingTempF >= 270);
   });
-
   it('flags lean AFR & excessive EGT under Running Lean', () => {
     const lean = simulateWhatIfFault('Running Lean', { rpm: 4800, loadPct: 85 });
     assert.equal(lean.alerts.afrRed, true);
@@ -88,7 +96,6 @@ describe('Parts Relationships & Assembly Release Gate', () => {
     assert.equal(ASSEMBLY_STEPS.length, 7);
     assert.equal(ASSEMBLY_STEPS[0].partId, 'block');
   });
-
   it('detects unattached and duplicate parts cleanly', () => {
     const broken: PartRelationshipEdge[] = [
       {
@@ -151,7 +158,6 @@ describe('Tolerance Stack-Up & Ring End-Gap Thermal Expansion', () => {
     assert.equal(safe.quenchIn, 0.054);
     assert.equal(safe.ringGapStatus, 'PASS');
     assert.equal(safe.ptvStatus, 'PASS');
-
     const tight = evaluateToleranceStackAndRingGap({
       boreIn: 4.0,
       valveLiftIn: 0.48,
@@ -198,16 +204,13 @@ describe('AeroForge Catalog, Powertrain, Dyno Run Sheet & Blueprint Exports', ()
     assert.equal(CATALOG_VEHICLES_42[0].make, 'Ford');
     assert.match(CATALOG_VEHICLES_42[0].model, /Model T/);
     assert.ok(CATALOG_VEHICLES_42[CATALOG_VEHICLES_42.length - 1].year >= 2025);
-
     const modelT = filterCatalogVehicles(CATALOG_VEHICLES_42, { query: 'Model T' });
     assert.equal(modelT.length, 1);
     assert.equal(modelT[0].year, 1908);
-
     const with3d = filterCatalogVehicles(CATALOG_VEHICLES_42, { query: '', only3dLoadable: true });
     assert.ok(with3d.length >= 10);
     assert.ok(with3d.every((v) => Boolean(v.load3dEngineId)));
   });
-
   it('includes all 5 required AeroForge gearboxes plus TH350 and computes exact SBC 350 CID', () => {
     for (const id of ['T56 Magnum', '9310 Carburized', 'ZF 8HP90', '8-Speed Dual-Clutch', 'TH400 Billet', 'TH350']) {
       assert.ok(GEARBOX_CONFIGS.some((g) => g.id === id), `Missing gearbox ${id}`);
@@ -218,7 +221,6 @@ describe('AeroForge Catalog, Powertrain, Dyno Run Sheet & Blueprint Exports', ()
     assert.equal(calculatePowertrainDisplacement(4.0, 3.48, 8), 349.85);
     assert.ok(POWERTRAIN_PRESETS.V6 && POWERTRAIN_PRESETS.V10 && POWERTRAIN_PRESETS.V12);
   });
-
   it('caps Dyno Session Run Sheet at 60 rows with newest last and generates CSV', () => {
     let rows: DynoRunSheetRow[] = [];
     for (let i = 1; i <= 65; i++) {
@@ -246,7 +248,6 @@ describe('AeroForge Catalog, Powertrain, Dyno Run Sheet & Blueprint Exports', ()
     assert.ok(csv.startsWith('Seq,ElapsedSec,Time,RPM'));
     assert.ok(csv.includes('65,130'));
   });
-
   it('exports valid Drawing Room Blueprint SVG and Future Draw DXF preserving critical features & unmeasured flags', () => {
     assert.ok(
       DRAWING_ROOM_CRITICAL_FEATURES.some((f) => f.provenance === "NEEDING RAY'S MEASUREMENT"),
@@ -277,4 +278,3 @@ describe('AeroForge Catalog, Powertrain, Dyno Run Sheet & Blueprint Exports', ()
     assert.ok(dxf.includes('SECTION') && dxf.includes('ENTITIES') && dxf.includes('EOF'));
   });
 });
-

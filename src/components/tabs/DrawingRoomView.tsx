@@ -14,6 +14,17 @@ import { PolyForgeStudioState, ProjectionAngle } from '../../types/polyforgeStud
 import { EvaluatedSolidSpecs } from '../../utils/studioEngine';
 import { generateDrawingRoomBlueprintSvg } from '../../utils/engineSimulation';
 import { triggerTextFileDownload } from '../../utils/exportGenerators';
+import {
+  auditEngineVerification,
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import {
+  auditPartKnowledgeVerification,
+  AutoPartKnowledgeItem,
+} from '../../data/autoPartsKnowledge';
+import { UploadedImageAsset } from '../../data/sharedAssets';
 import { FutureDrawWorkspace, exportSvgStringAsPng } from '../shared/FutureDrawWorkspace';
 import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
@@ -48,6 +59,10 @@ interface DrawingRoomViewProps {
   onBackToRegister: () => void;
   onJumpToBenchPart?: (partId: string) => void;
   selectedEngineId?: string;
+  loadedEngineSpec?: ParametricEngineSpec;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
+  uploadedImages?: UploadedImageAsset[];
+  activeReferenceImageId?: string | null;
   studioState?: PolyForgeStudioState;
   solidSpecs?: EvaluatedSolidSpecs;
 }
@@ -58,9 +73,24 @@ export function DrawingRoomView({
   onBackToRegister,
   onJumpToBenchPart,
   selectedEngineId = 'SBC 350',
+  loadedEngineSpec,
+  loadedAutoPart = null,
+  uploadedImages = [],
+  activeReferenceImageId = null,
   studioState,
   solidSpecs,
 }: DrawingRoomViewProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine(selectedEngineId),
+    [loadedEngineSpec, selectedEngineId],
+  );
+  const derivedEngine = useMemo(() => computeEngineDerivedSpecs(effectiveEngine), [effectiveEngine]);
+  const engineAudit = useMemo(() => auditEngineVerification(effectiveEngine), [effectiveEngine]);
+  const partAudit = useMemo(
+    () => (loadedAutoPart ? auditPartKnowledgeVerification(loadedAutoPart) : null),
+    [loadedAutoPart],
+  );
+  const activeUploadedRef = uploadedImages.find((im) => im.id === activeReferenceImageId) ?? null;
   const [roomTab, setRoomTab] = useState<RoomTab>('View');
   const [showDatums, setShowDatums] = useState(true);
   const [exportNote, setExportNote] = useState<string | null>(null);
@@ -91,7 +121,7 @@ export function DrawingRoomView({
   const isoBlueprintSvg = useMemo(
     () =>
       generateDrawingRoomBlueprintSvg({
-        title: `${sheet.sheetNo} · ${sheet.title} (${selectedEngineId})`,
+        title: `${sheet.sheetNo} · ${sheet.title} (${effectiveEngine.name})`,
         standard: isoStandard,
         projection: isoProjection,
         scale: isoScale,
@@ -103,13 +133,14 @@ export function DrawingRoomView({
         massLbs: Number(totalBreakdownMass.toFixed(1)),
         safetyFactor: 2.34,
         cgStationIn,
-        deckApexIn: MANIFOLD_FIT_DATA.derivedDeckApexIn,
-        engineLabel: `${selectedEngineId} · 9.025" Deck · 23° Heads`,
+        deckApexIn: derivedEngine.deckApexIn ?? MANIFOLD_FIT_DATA.derivedDeckApexIn,
+        engineLabel: `${effectiveEngine.name} · ${effectiveEngine.boreIn.toFixed(3)}"×${effectiveEngine.strokeIn.toFixed(3)}" · ${effectiveEngine.layout}-${effectiveEngine.cylinders}`,
       }),
     [
       sheet.sheetNo,
       sheet.title,
-      selectedEngineId,
+      effectiveEngine,
+      derivedEngine.deckApexIn,
       isoStandard,
       isoProjection,
       isoScale,
@@ -432,11 +463,26 @@ export function DrawingRoomView({
           </div>
 
           <div className="border border-[#243244] bg-[#0e151f] rounded-md p-3 flex flex-col gap-3 font-mono text-xs">
-            <div className="text-sky-300 font-semibold">3D STUDIO PBR MODEL</div>
-            <RealisticPartViewport model={pbrMapping.model} heightClass="h-[220px]" />
-            <div className="text-[11px] text-slate-400">
-              Bidirectionally linked to 3D Bench assembly (<span className="text-slate-200">{pbrMapping.benchPartId}</span>).
+            <div className="text-sky-300 font-semibold">
+              {loadedAutoPart ? `3D LOADED PART: ${loadedAutoPart.partNumber}` : '3D STUDIO PBR MODEL'}
             </div>
+            <RealisticPartViewport
+              model={pbrMapping.model}
+              autoPart={loadedAutoPart}
+              heightClass="h-[220px]"
+            />
+            <div className="text-[11px] text-slate-400">
+              Engine: <span className="text-slate-200">{effectiveEngine.name}</span> · Bidirectionally linked to{' '}
+              <span className="text-slate-200">{loadedAutoPart?.assemblyPartIdMatch ?? pbrMapping.benchPartId}</span>.
+            </div>
+            {activeUploadedRef && (
+              <div className="border border-[#243244] bg-[#090e15] p-2 rounded-sm space-y-1">
+                <div className="text-[10px] text-amber-300 font-semibold">
+                  DESIGN DRAWER PHOTO REF: {activeUploadedRef.name}
+                </div>
+                <img src={activeUploadedRef.dataUrl} alt={activeUploadedRef.name} className="w-full h-24 object-cover rounded-xs" />
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -630,9 +676,21 @@ export function DrawingRoomView({
 
           {/* Optional Tools Inspection Strip */}
           {toggleTools && (
-            <div className="border border-amber-500/40 bg-amber-950/15 rounded-md px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="text-amber-200">
-                SHOP GATE &amp; INSPECTION TOOLS: Release-for-Shop &amp; CAM NC remain LOCKED until physical bore/port caliper measurements are logged.
+            <div
+              data-testid="drawing-room-shop-gate"
+              className={`border rounded-md px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                engineAudit.canReleaseForShop && (partAudit ? partAudit.canReleaseForShop : true)
+                  ? 'border-emerald-500/40 bg-emerald-950/15'
+                  : 'border-rose-500/50 bg-rose-950/25'
+              }`}
+            >
+              <span className={engineAudit.canReleaseForShop ? 'text-amber-200' : 'text-rose-200 font-semibold'}>
+                SHOP GATE &amp; INSPECTION TOOLS:{' '}
+                {!engineAudit.canReleaseForShop
+                  ? `LOCKED — Engine ${effectiveEngine.name} has ${engineAudit.unmappedFields.length} UNMAPPED dimension(s): ${engineAudit.unmappedFields.map((u) => u.label).join(', ')}`
+                  : partAudit && !partAudit.canReleaseForShop
+                    ? `LOCKED — Part ${loadedAutoPart?.name} has ${partAudit.unmappedSpecs.length} UNMAPPED spec(s).`
+                    : 'Engine dimensions verified; check sheet-specific physical caliper signoff before NC Release-for-Shop.'}
               </span>
               {onJumpToBenchPart && (
                 <button
@@ -673,27 +731,34 @@ export function DrawingRoomView({
             <div className="min-w-0 space-y-3">
               {toggleReference && (
                 <div className="border border-[#243244] bg-[#0b1017] rounded-md p-3 space-y-1.5">
-                  <div className="text-sky-300 font-semibold">RAY&apos;S VERIFIED REFERENCE BASELINE</div>
+                  <div className="text-sky-300 font-semibold">
+                    LOADED ENGINE SPEC: {effectiveEngine.name.toUpperCase()}
+                  </div>
                   <div className="text-[11px] text-slate-300 tabular-nums space-y-1">
                     <div className="flex justify-between">
-                      <span className="text-slate-400">SBC 350 Bore × Stroke</span>
-                      <span>{RAYS_VERIFIED_BASELINE.boreIn.toFixed(3)}&quot; × {RAYS_VERIFIED_BASELINE.strokeIn.toFixed(3)}&quot;</span>
+                      <span className="text-slate-400">Bore × Stroke</span>
+                      <span>{effectiveEngine.boreIn.toFixed(3)}&quot; × {effectiveEngine.strokeIn.toFixed(3)}&quot;</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Deck / Quench</span>
-                      <span>{RAYS_VERIFIED_BASELINE.deckHeightIn.toFixed(3)}&quot; / {RAYS_VERIFIED_BASELINE.quenchIn.toFixed(3)}&quot;</span>
+                      <span>
+                        {effectiveEngine.deckHeightIn != null ? `${effectiveEngine.deckHeightIn.toFixed(3)}"` : 'UNMAPPED'} /{' '}
+                        {derivedEngine.quenchIn != null ? `${derivedEngine.quenchIn.toFixed(3)}"` : 'UNMAPPED'}
+                      </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Verified Carb Output</span>
-                      <span className="text-emerald-300">{RAYS_VERIFIED_BASELINE.carbHp} HP / {RAYS_VERIFIED_BASELINE.carbTq} TQ</span>
+                      <span className="text-slate-400">Derived Displacement</span>
+                      <span className="text-emerald-300">{derivedEngine.displacementCid} CI ({derivedEngine.displacementLiters}L)</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400">MPFI Provisional</span>
-                      <span className="text-amber-300">{RAYS_VERIFIED_BASELINE.mpfiHp} HP / {RAYS_VERIFIED_BASELINE.mpfiTq} TQ</span>
+                      <span className="text-slate-400">Peak Power / Torque</span>
+                      <span className="text-amber-300">{effectiveEngine.peakHp} HP / {effectiveEngine.peakTqLbFt} TQ</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Derived Deck Apex</span>
-                      <span className="text-sky-300">{MANIFOLD_FIT_DATA.derivedDeckApexIn}&quot;</span>
+                      <span className="text-sky-300">
+                        {derivedEngine.deckApexIn != null ? `${derivedEngine.deckApexIn}"` : 'UNMAPPED'}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -704,9 +769,9 @@ export function DrawingRoomView({
                   <div className="text-amber-300 font-semibold">CAD MODULES &amp; KINEMATIC LOCKS</div>
                   <div className="text-[11px] text-slate-300 space-y-1">
                     <div>Cam Rule: <strong className="text-emerald-300">cam = crank × 0.5</strong> (Locked)</div>
-                    <div>Firing Order: <strong className="text-slate-100">1-8-4-3-6-5-7-2</strong></div>
-                    <div>Manifold Ref: <strong className="text-amber-300">Weiand #7136 (Δ 0.0508&quot;)</strong></div>
-                    <div>Valve Order: <strong className="text-slate-100">E-I-I-E-E-I-I-E (23° / 500mm)</strong></div>
+                    <div>Firing Order: <strong className="text-slate-100">{effectiveEngine.firingOrder}</strong></div>
+                    <div>Fastener Std: <strong className="text-amber-300">{effectiveEngine.fastenerStandard}</strong></div>
+                    <div>GD&amp;T Datum Std: <strong className="text-slate-100">{effectiveEngine.gdtDatumStandard}</strong></div>
                   </div>
                 </div>
               )}
@@ -714,8 +779,8 @@ export function DrawingRoomView({
               {toggleShowroom && (
                 <div className="border border-[#243244] bg-[#0b1017] rounded-md p-3 space-y-2">
                   <div className="text-sky-300 font-semibold">3D SHOWROOM PBR VIEW</div>
-                  <RealisticEngineViewport engineId={selectedEngineId} heightClass="h-[175px]" />
-                  <RealisticPartViewport model={pbrMapping.model} heightClass="h-[130px]" />
+                  <RealisticEngineViewport engineId={effectiveEngine} heightClass="h-[175px]" />
+                  <RealisticPartViewport model={pbrMapping.model} autoPart={loadedAutoPart} heightClass="h-[130px]" />
                 </div>
               )}
             </div>
@@ -814,6 +879,8 @@ export function DrawingRoomView({
       {roomTab === 'Future Draw' && (
         <FutureDrawWorkspace
           selectedEngineId={selectedEngineId}
+          loadedEngineSpec={effectiveEngine}
+          loadedAutoPart={loadedAutoPart}
           studioState={studioState}
           solidSpecs={solidSpecs}
         />

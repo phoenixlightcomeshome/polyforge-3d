@@ -12,6 +12,7 @@ import {
   SketchConstraintType,
   SketchDimension,
   SketchEntity,
+  SpacePartTemplateId,
   StudioMaterialDef,
 } from '../types/polyforgeStudio';
 
@@ -1095,12 +1096,13 @@ export const HARDWARE_TIERS: HardwareTierSpec[] = [
     network: 'Wired network for sharing',
     canDo: [
       'Everything in Minimum',
-      'Real-time ray-traced rendering',
+      '16-bit HalfFloat HDR framebuffer + PMREM reflections + SSAO/Bloom/Bokeh DoF',
       '4K stills (3840×2160) & 4K video',
       'FEA simulation on medium meshes & CAM toolpath simulation',
     ],
     cannotDo: [
       '8K stills & 8K video export (requires 8K Studio tier)',
+      'True BVH path-tracing, multi-bounce GI, refractive caustics & 16-bit EXR export (not yet built)',
     ],
   },
   {
@@ -1119,7 +1121,9 @@ export const HARDWARE_TIERS: HardwareTierSpec[] = [
       'Heavy FEA meshes (Fine density)',
       'Full assemblies with live motion studies',
     ],
-    cannotDo: [],
+    cannotDo: [
+      'True BVH path-tracing, multi-bounce GI, refractive caustics & 16-bit EXR export (not yet built)',
+    ],
   },
 ];
 
@@ -1128,8 +1132,8 @@ export const MODULE_HARDWARE_MAP = [
   { module: 'Draft', requirement: 'CPU and display resolution for sheets' },
   { module: 'Workspace Simulation', requirement: 'CPU cores plus RAM for mesh density' },
   { module: 'CAM', requirement: 'CPU for toolpath calculation' },
-  { module: 'Render', requirement: 'GPU VRAM plus ray-tracing cores for real-time ray tracing' },
-  { module: 'Video', requirement: 'GPU plus RAM plus SSD speed for 4K/8K export' },
+  { module: 'Render', requirement: 'WebGL2 GPU VRAM for HalfFloat HDR, PMREM, SSAO, Bloom & Bokeh DoF' },
+  { module: 'Video', requirement: 'GPU plus RAM plus SSD speed for 4K/8K WebM capture' },
 ];
 
 export function evaluateMachineHardware(probe: {
@@ -1160,29 +1164,29 @@ export function evaluateMachineHardware(probe: {
     '2D drafting, sheet views & DXF R12/R2000 import/export',
     'Assembly joints, interference check & coarse/medium FEA preview',
     'CAM toolpath simulation & G-code generation',
-    '1080p still renders & 1080p video capture',
+    '1080p still renders, Substance procedural grains, & AR/VR .glb export',
   ];
 
   const degradedFeatures: Array<{ feature: string; reason: string }> = [];
   if (detectedTier === 'Minimum') {
     const why = isSoftwareGl
-      ? 'Software WebGL or no hardware ray-tracing GPU reported by this browser.'
-      : `Reported ${cores || 'unknown'} CPU cores; Recommended tier needs 8+ cores and dedicated ray-tracing GPU.`;
+      ? 'Software WebGL or no hardware GPU reported by this browser.'
+      : `Reported ${cores || 'unknown'} CPU cores; Recommended tier needs 8+ cores and dedicated GPU.`;
     degradedFeatures.push(
-      { feature: 'Real-Time Hardware Ray Tracing', reason: `Graded down to PBR raster preview — ${why}` },
+      { feature: 'HalfFloat HDR + SSAO/Bokeh Post-Processing', reason: `Graded down to PBR raster preview — ${why}` },
       { feature: '4K Still & 4K Video Export', reason: 'Disabled — needs Recommended tier or better.' },
       { feature: '8K Still & 8K Video Export', reason: 'Disabled — needs 8K Studio tier.' },
     );
   } else if (detectedTier === 'Recommended') {
-    availableFeatures.push('Real-time ray-traced PBR reflections', '4K stills & 4K video export');
+    availableFeatures.push('16-bit HalfFloat HDR framebuffer, PMREM reflections & Bokeh DoF', '4K stills & 4K WebM capture');
     degradedFeatures.push({
       feature: '8K Still & 8K Video Export',
       reason: 'Disabled — needs 8K Studio tier (16-core CPU, 64 GB RAM, 16–24 GB VRAM GPU).',
     });
   } else {
     availableFeatures.push(
-      'Real-time ray-traced PBR reflections',
-      '4K & 8K stills and video export',
+      '16-bit HalfFloat HDR framebuffer, PMREM reflections & Bokeh DoF',
+      '4K & 8K stills and WebM capture',
       'Heavy Fine-mesh FEA simulation',
     );
   }
@@ -1336,3 +1340,28 @@ export function createInitialStudioState(): PolyForgeStudioState {
     fadeInOut: true,
   };
 }
+
+export type StudioSceneSubject = 'full-studio' | 'space-part-only';
+
+export function resolveStudioPreviewSubject(opts: {
+  moduleKind: 'modeler' | 'render' | 'workspace' | 'video';
+  selectedPartId: string;
+  activeSpacePartId: SpacePartTemplateId;
+  modelerSubPanel?: string;
+  override?: 'auto' | StudioSceneSubject;
+}): StudioSceneSubject {
+  if (opts.override === 'space-part-only' || opts.override === 'full-studio') {
+    return opts.override;
+  }
+  if (opts.moduleKind === 'modeler') {
+    if (opts.modelerSubPanel === 'assemblies') {
+      return 'full-studio';
+    }
+    return opts.selectedPartId === 'custom-part' ? 'space-part-only' : 'full-studio';
+  }
+  if (opts.selectedPartId === 'custom-part' && opts.activeSpacePartId !== 'custom-flange') {
+    return 'space-part-only';
+  }
+  return 'full-studio';
+}
+

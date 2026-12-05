@@ -43,9 +43,9 @@ export interface DynoCurveOptions {
 }
 
 export const DYNO_MODEL_ASSUMPTIONS: string[] = [
-  'Peak HP & TQ anchors use Ray’s verified carb numbers (385 HP / 414 TQ), provisional MPFI (408 HP / 431 TQ), or Rev B + upgrade deltas.',
-  'Intermediate torque values follow a smooth volumetric-efficiency bell curve scaled so HP(rpm) = TQ(rpm) × RPM / 5252 matches target peaks.',
-  'Live Boost, AFR, and EGT telemetry during a pull are modeled/illustrative dynamic curves — not physical wideband or dyno cell sensor logs.',
+  'Peak HP & TQ anchors use Ray’s verified carb numbers (385 HP @ 5,500 / 414 TQ @ 3,800), provisional MPFI (408 HP @ 5,600 / 431 TQ @ 3,900), or Rev B (275 HP @ 5,500 / 325.4 TQ @ 3,700 + upgrade deltas).',
+  'Torque curve uses an illustrative smooth piecewise envelope anchored to hit exact target peak torque at peakTqRpm and exact target peak HP at peakHpRpm via HP(rpm) = TQ(rpm) × RPM / 5252.',
+  'Live Boost, AFR, and EGT telemetry during a pull (including default 4.5/5.0 psi blower presets on ray-carb/ray-mpfi unless overridden) are modeled/illustrative dynamic curves — not physical wideband or dyno cell sensor logs.',
 ];
 
 export function generateModeledDynoCurve(opts: DynoCurveOptions): DynoCurveResult {
@@ -54,7 +54,7 @@ export function generateModeledDynoCurve(opts: DynoCurveOptions): DynoCurveResul
   let targetPeakTq = 414;
   let peakTqRpm = 3800;
   let peakHpRpm = 5500;
-  let redlineRpm = opts.redlineRpm ?? 6200;
+  const redlineRpm = opts.redlineRpm ?? 6200;
   let anchorProvenance: ProvenanceKind = 'Sourced';
   let anchorLabel = 'SOURCED — Ray Verified SBC 350 Baseline (385 HP / 414 TQ)';
   let baseBoost = opts.baseBoostPsi ?? 4.5;
@@ -101,37 +101,37 @@ export function generateModeledDynoCurve(opts: DynoCurveOptions): DynoCurveResul
   const effPeakHp = targetPeakHp * faultPowerScale;
   const effPeakTq = targetPeakTq * faultPowerScale;
 
-  // Compute raw shape factors so exact maximums hit target peaks cleanly
-  const rpms: number[] = [];
-  for (let r = 1500; r <= Math.max(5500, redlineRpm); r += 250) {
-    rpms.push(r);
+  const maxGridRpm = Math.max(5500, redlineRpm);
+  const rpmSet = new Set<number>();
+  for (let r = 1500; r <= maxGridRpm; r += 250) {
+    rpmSet.add(r);
   }
+  if (peakTqRpm >= 1500 && peakTqRpm <= maxGridRpm) rpmSet.add(peakTqRpm);
+  if (peakHpRpm >= 1500 && peakHpRpm <= maxGridRpm) rpmSet.add(peakHpRpm);
+  const rpms = Array.from(rpmSet).sort((a, b) => a - b);
 
-  const rawShape = (rpm: number) => {
-    const lowRoll = Math.exp(-Math.pow((rpm - peakTqRpm) / 2600, 2));
-    const midLift = Math.exp(-Math.pow((rpm - (peakHpRpm - 350)) / 2100, 2));
-    return 0.62 + 0.34 * lowRoll + 0.16 * midLift;
-  };
+  const tqAtHpPeak = (effPeakHp * 5252) / peakHpRpm;
+  const effectivePeakTq = Math.max(effPeakTq, tqAtHpPeak);
 
-  // Scale torque curve so max TQ hits effPeakTq and max HP aligns closely to effPeakHp
-  const rawTqValues = rpms.map((r) => rawShape(r));
-  const maxRawTq = Math.max(...rawTqValues);
-  const hpFromShape = rpms.map((r, i) => ((rawTqValues[i] / maxRawTq) * effPeakTq * r) / 5252);
-  const maxRawHp = Math.max(...hpFromShape);
-  const hpTargetGain = effPeakHp / Math.max(1, maxRawHp);
+  const points: DynoCurvePoint[] = rpms.map((rpm) => {
+    let rawTq: number;
+    if (rpm <= peakTqRpm) {
+      const u = (peakTqRpm - rpm) / Math.max(1, peakTqRpm - 1500);
+      rawTq = effectivePeakTq * (1 - 0.28 * Math.pow(u, 1.45));
+    } else if (rpm <= peakHpRpm) {
+      const u = (rpm - peakTqRpm) / Math.max(1, peakHpRpm - peakTqRpm);
+      const w = Math.pow(1 - Math.pow(u, 1.55), 1.2);
+      rawTq = tqAtHpPeak + (effectivePeakTq - tqAtHpPeak) * w;
+    } else {
+      rawTq = tqAtHpPeak * Math.pow(peakHpRpm / rpm, 1.22);
+    }
 
-  const points: DynoCurvePoint[] = rpms.map((rpm, idx) => {
-    // Smoothly blend torque weighting between torque peak and HP peak regions
-    const blend = Math.min(1, Math.max(0, (rpm - peakTqRpm) / Math.max(600, peakHpRpm - peakTqRpm)));
-    const scaledShape = rawTqValues[idx] / maxRawTq;
-    const torqueLbFt = Number(
-      (scaledShape * effPeakTq * (1 - blend + blend * hpTargetGain)).toFixed(1),
-    );
+    const torqueLbFt = Number(rawTq.toFixed(1));
     const horsepower = Number(((torqueLbFt * rpm) / 5252).toFixed(1));
     const rpmFrac = Math.min(1, Math.max(0, (rpm - 1500) / Math.max(1000, redlineRpm - 1500)));
     const boostPsi = Number((baseBoost * (0.25 + 0.75 * Math.pow(rpmFrac, 0.75))).toFixed(1));
 
-    let afr = 13.6 - rpmFrac * 1.4; // 13.6 cruise -> 12.2 WOT rich-safe
+    let afr = 13.6 - rpmFrac * 1.4;
     if (fault === 'Running Lean') afr += 3.6;
     if (fault === 'Overheating') afr += 0.5;
 
@@ -149,7 +149,6 @@ export function generateModeledDynoCurve(opts: DynoCurveOptions): DynoCurveResul
     };
   });
 
-  // Find actual peak points
   let actualPeakHp = 0;
   let actualPeakHpRpm = peakHpRpm;
   let actualPeakTq = 0;

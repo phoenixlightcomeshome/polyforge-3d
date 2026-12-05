@@ -23,19 +23,42 @@ import {
 } from '../../utils/engineSimulation';
 import {
   generateBracketSvgProfile,
-  generateGasketAsciiStl,
   generateGasketDxf,
   generateMachineSpecSheetJson,
   generateMachineSpecSheetMd,
   generatePartsBomCsv,
   STEP_EXPORT_CAPABILITY,
+  triggerBinaryDownload,
   triggerTextFileDownload,
 } from '../../utils/exportGenerators';
+import {
+  buildExtrudedManifoldPlateMesh,
+  computeParametricEngineSolidVolumes,
+  exportManifoldBinaryStl,
+  validateWatertightManifold,
+} from '../../capabilities/cadKernel';
+import {
+  buildProvenanceAudit,
+  ProvenanceTag as StructuredProvenanceTag,
+} from '../../capabilities/provenance';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
 import { VehicleCatalogBrowser } from '../shared/VehicleCatalogBrowser';
+import { AutoPartsLoaderPanel } from '../shared/AutoPartsLoaderPanel';
+import {
+  auditEngineVerification,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
+import {
+  auditPartKnowledgeVerification,
+  AutoPartKnowledgeItem,
+} from '../../data/autoPartsKnowledge';
 
 interface PartsMatrixTabProps {
   selectedEngineId?: string;
+  loadedEngineSpec?: ParametricEngineSpec;
+  loadedAutoPart?: AutoPartKnowledgeItem | null;
+  onSelectAutoPart?: (part: AutoPartKnowledgeItem | null) => void;
   onLoadCatalogIn3d?: (engineId: string, transPairing?: string, label?: string) => void;
   onJumpToBenchPart?: (partId: string) => void;
   onJumpToAssemblyStep?: (stepIndex: number) => void;
@@ -79,25 +102,94 @@ function ProvenanceBadge({ tag }: { tag: ProvenanceTag | string }) {
 
 export function PartsMatrixTab({
   selectedEngineId = 'SBC 350',
+  loadedEngineSpec,
+  loadedAutoPart = null,
+  onSelectAutoPart,
   onLoadCatalogIn3d,
   onJumpToBenchPart,
   onJumpToAssemblyStep,
 }: PartsMatrixTabProps) {
+  const effectiveEngine = loadedEngineSpec ?? resolveParametricEngine(selectedEngineId);
+  const engineAudit = useMemo(() => auditEngineVerification(effectiveEngine), [effectiveEngine]);
+  const partAudit = useMemo(
+    () => (loadedAutoPart ? auditPartKnowledgeVerification(loadedAutoPart) : null),
+    [loadedAutoPart],
+  );
   const [previewModel, setPreviewModel] = useState<PreviewPartModel>('blower-manifold');
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
-  // Tolerance Stack-Up & Thermal Ring End-Gap Analyzer inputs
-  const [boreIn, setBoreIn] = useState(4.0);
+  // Tolerance Stack-Up, Parametric Solid Modeler & Thermal Ring End-Gap inputs
+  const [boreIn, setBoreIn] = useState(() => effectiveEngine.boreIn || 4.0);
+  const [strokeIn, setStrokeIn] = useState(() => effectiveEngine.strokeIn || 3.48);
+  const [deckHeightIn, setDeckHeightIn] = useState(() => effectiveEngine.deckHeightIn ?? 9.025);
+  const [rodLengthIn, setRodLengthIn] = useState(() => effectiveEngine.rodLengthIn ?? 5.7);
   const [valveLiftIn, setValveLiftIn] = useState(0.48);
   const [coldTopGapIn, setColdTopGapIn] = useState(0.022);
   const [coldSecondGapIn, setColdSecondGapIn] = useState(0.024);
   const [cylWallTempF, setCylWallTempF] = useState(205);
-  const [strokeIn, setStrokeIn] = useState(3.48);
+  const [simulateIntegrityFault, setSimulateIntegrityFault] = useState(false);
+  const [provFilter, setProvFilter] = useState<'ALL' | 'CONFLICTS' | StructuredProvenanceTag>('ALL');
 
   const activeOption =
     PREVIEW_OPTIONS.find((opt) => opt.id === previewModel) ?? PREVIEW_OPTIONS[0];
 
-  const integrity = useMemo(() => validatePartsRelationships(ENGINE_RELATIONSHIPS), []);
+  const relationshipGraphInput = useMemo(() => {
+    if (!simulateIntegrityFault) return ENGINE_RELATIONSHIPS;
+    return [
+      ...ENGINE_RELATIONSHIPS,
+      {
+        ...ENGINE_RELATIONSHIPS[1],
+        id: 'dup-check-node',
+      },
+      {
+        id: 'orphan-check-node',
+        partId: 'orphan-spacer',
+        partName: 'Simulated Unattached Spacer',
+        attachToId: 'missing-parent-flange',
+        mountInterface: 'Unattached Test Datum',
+        fasteners: 'N/A',
+        threadPitch: 'N/A',
+        torqueFtLb: 0,
+        clearanceSpec: 'Test only',
+        provenance: 'Assumed' as const,
+      },
+    ];
+  }, [simulateIntegrityFault]);
+
+  const integrity = useMemo(
+    () => validatePartsRelationships(relationshipGraphInput),
+    [relationshipGraphInput],
+  );
+  const overallReleasePass =
+    integrity.passedReleaseGate &&
+    engineAudit.canReleaseForShop &&
+    (partAudit ? partAudit.canReleaseForShop : true);
+
+  const solidVolumeSummary = useMemo(
+    () =>
+      computeParametricEngineSolidVolumes({
+        boreIn,
+        strokeIn,
+        deckHeightIn,
+        rodLengthIn,
+        camLiftIn: valveLiftIn,
+        cylinders: effectiveEngine.cylinders,
+        bankAngleDeg: effectiveEngine.bankAngleDeg,
+        layout: effectiveEngine.layout,
+      }),
+    [boreIn, strokeIn, deckHeightIn, rodLengthIn, valveLiftIn, effectiveEngine],
+  );
+
+  const provenanceAudit = useMemo(
+    () => buildProvenanceAudit(effectiveEngine, loadedAutoPart),
+    [effectiveEngine, loadedAutoPart],
+  );
+
+  const filteredProvenanceRecords = useMemo(() => {
+    if (provFilter === 'ALL') return provenanceAudit.records;
+    if (provFilter === 'CONFLICTS') return provenanceAudit.conflicts;
+    return provenanceAudit.records.filter((r) => r.tag === provFilter);
+  }, [provenanceAudit, provFilter]);
 
   const toleranceReport = useMemo(
     () =>
@@ -134,18 +226,37 @@ export function PartsMatrixTab({
     [],
   );
 
-  const bracketInput = {
-    partName: 'Weiand 6-71 Billet Mounting Flange / MLS Plate',
-    partNumber: 'QF-FLG-7136',
-    widthIn: 6.25,
-    heightIn: 3.125,
-    filletIn: 0.25,
-    holeDiaIn: 0.375,
-    thicknessIn: 0.375,
-    holeCount: 4,
-    volumeIn3: 7.12,
-    estWeightLbs: 0.71,
-  };
+  const bracketInput = useMemo(
+    () => ({
+      partName: 'Weiand 6-71 Billet Mounting Flange / MLS Plate',
+      partNumber: 'QF-FLG-7136',
+      widthIn: 6.25,
+      heightIn: 3.125,
+      filletIn: 0.25,
+      holeDiaIn: 0.375,
+      thicknessIn: 0.375,
+      holeCount: 4,
+      volumeIn3: 7.12,
+      estWeightLbs: 0.71,
+    }),
+    [],
+  );
+
+  const manifoldPlateMesh = useMemo(
+    () =>
+      buildExtrudedManifoldPlateMesh(bracketInput.partNumber, {
+        widthIn: bracketInput.widthIn,
+        heightIn: bracketInput.heightIn,
+        depthIn: bracketInput.thicknessIn,
+        holeCount: bracketInput.holeCount,
+        holeDiaIn: bracketInput.holeDiaIn,
+      }),
+    [bracketInput],
+  );
+  const manifoldReport = useMemo(
+    () => validateWatertightManifold(manifoldPlateMesh),
+    [manifoldPlateMesh],
+  );
 
   return (
     <div className="space-y-4">
@@ -278,18 +389,52 @@ export function PartsMatrixTab({
               </p>
             </div>
           </div>
-          <span
-            data-testid="release-gate-badge"
-            className={`inline-flex items-center gap-1.5 font-mono text-xs font-semibold px-2.5 py-1 border rounded-sm ${
-              integrity.passedReleaseGate
-                ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
-                : 'border-rose-500/50 bg-rose-950/40 text-rose-300'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            {integrity.passedReleaseGate ? 'RELEASE GATE PASS' : 'RELEASE GATE BLOCKED'}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="parts-integrity-fault-toggle"
+              onClick={() => setSimulateIntegrityFault((v) => !v)}
+              className={`px-2.5 py-1 font-mono text-[10px] border rounded-sm cursor-pointer ${
+                simulateIntegrityFault
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-200 font-semibold'
+                  : 'border-[#2a3b50] bg-[#0b1017] text-slate-300 hover:border-sky-400'
+              }`}
+            >
+              {simulateIntegrityFault ? 'Reset Graph Integrity' : 'Test Orphan/Duplicate Flag'}
+            </button>
+            <span
+              data-testid="release-gate-badge"
+              className={`inline-flex items-center gap-1.5 font-mono text-xs font-semibold px-2.5 py-1 border rounded-sm ${
+                overallReleasePass
+                  ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                  : 'border-rose-500/50 bg-rose-950/40 text-rose-300'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {overallReleasePass
+                ? 'RELEASE GATE PASS'
+                : `RELEASE GATE BLOCKED (${engineAudit.unmappedFields.length + (partAudit?.unmappedSpecs.length ?? 0) + integrity.unattachedIds.length + integrity.duplicateIds.length} ISSUES)`}
+            </span>
+          </div>
         </div>
+        {!overallReleasePass && (
+          <div className="px-4 py-2 border-b border-rose-500/40 bg-rose-950/25 font-mono text-[11px] text-rose-200">
+            No CAM or Release-for-Shop while any dimension is unverified:{' '}
+            {!engineAudit.canReleaseForShop && (
+              <span>
+                Engine [{effectiveEngine.id}]:{' '}
+                {engineAudit.unmappedFields.map((u) => u.label).join(', ')}
+                {partAudit && !partAudit.canReleaseForShop ? ' · ' : ''}
+              </span>
+            )}
+            {partAudit && !partAudit.canReleaseForShop && loadedAutoPart && (
+              <span>
+                Part [{loadedAutoPart.partNumber}]:{' '}
+                {partAudit.unmappedSpecs.map((u) => u.label).join(', ')}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -366,9 +511,106 @@ export function PartsMatrixTab({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243244] pb-2">
             <div className="flex items-center gap-1.5 text-sky-300 font-semibold">
               <Sliders className="w-4 h-4" />
-              TOLERANCE STACK-UP &amp; THERMAL RING END-GAP ANALYZER
+              PARAMETRIC SOLID VOLUMES (BORE / STROKE / DECK / ROD / CAM) &amp; TOLERANCE STACK-UP
             </div>
             <ProvenanceBadge tag="Calculated" />
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <label className="space-y-1">
+              <div className="flex justify-between text-slate-400">
+                <span>Bore Dia</span>
+                <span className="text-slate-100 tabular-nums">{boreIn.toFixed(3)}&quot;</span>
+              </div>
+              <input
+                type="range"
+                min={3.75}
+                max={4.15}
+                step={0.01}
+                value={boreIn}
+                onChange={(e) => setBoreIn(Number(e.target.value))}
+                className="cad-slider w-full"
+              />
+            </label>
+            <label className="space-y-1">
+              <div className="flex justify-between text-slate-400">
+                <span>Stroke</span>
+                <span className="text-slate-100 tabular-nums">{strokeIn.toFixed(2)}&quot;</span>
+              </div>
+              <input
+                type="range"
+                min={3.0}
+                max={4.0}
+                step={0.02}
+                value={strokeIn}
+                onChange={(e) => setStrokeIn(Number(e.target.value))}
+                className="cad-slider w-full"
+              />
+            </label>
+            <label className="space-y-1">
+              <div className="flex justify-between text-slate-400">
+                <span>Deck Height</span>
+                <span className="text-slate-100 tabular-nums">{deckHeightIn.toFixed(3)}&quot;</span>
+              </div>
+              <input
+                type="range"
+                min={8.8}
+                max={9.8}
+                step={0.025}
+                value={deckHeightIn}
+                onChange={(e) => setDeckHeightIn(Number(e.target.value))}
+                className="cad-slider w-full"
+              />
+            </label>
+            <label className="space-y-1">
+              <div className="flex justify-between text-slate-400">
+                <span>Rod Length</span>
+                <span className="text-slate-100 tabular-nums">{rodLengthIn.toFixed(2)}&quot;</span>
+              </div>
+              <input
+                type="range"
+                min={5.4}
+                max={6.25}
+                step={0.05}
+                value={rodLengthIn}
+                onChange={(e) => setRodLengthIn(Number(e.target.value))}
+                className="cad-slider w-full"
+              />
+            </label>
+          </div>
+
+          <div
+            data-testid="parametric-solid-volumes-strip"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-2 border border-sky-500/35 bg-[#080d14] rounded-sm tabular-nums text-[10px]"
+          >
+            <div>
+              <div className="text-slate-400">SWEPT DISPL.</div>
+              <div className="text-sky-300 font-bold text-xs">
+                {solidVolumeSummary.sweptDisplacementIn3} in³
+              </div>
+              <div className="text-slate-500">{solidVolumeSummary.sweptDisplacementCc} cc</div>
+            </div>
+            <div>
+              <div className="text-slate-400">BLOCK + HEADS SOLID</div>
+              <div className="text-emerald-300 font-bold text-xs">
+                {solidVolumeSummary.totalMetalVolumeIn3} in³
+              </div>
+              <div className="text-slate-500">{solidVolumeSummary.totalMetalVolumeCc} cc metal</div>
+            </div>
+            <div>
+              <div className="text-slate-400">ROD / STROKE · COMP H</div>
+              <div className="text-slate-100 font-bold text-xs">
+                {solidVolumeSummary.rodStrokeRatio} : 1 · {solidVolumeSummary.pistonPinCompressionHeightIn}&quot;
+              </div>
+              <div className="text-slate-500">Min wall {solidVolumeSummary.recommendedMinWallIn}&quot;</div>
+            </div>
+            <div>
+              <div className="text-slate-400">EST. DRY MASS</div>
+              <div className="text-amber-300 font-bold text-xs">
+                {solidVolumeSummary.estimatedDryMassLbs} lbs
+              </div>
+              <div className="text-slate-500">Block L {solidVolumeSummary.blockLengthIn}&quot;</div>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-[11px]">
@@ -618,17 +860,17 @@ export function PartsMatrixTab({
 
               <button
                 type="button"
+                data-testid="export-watertight-stl-btn"
                 onClick={() => {
-                  triggerTextFileDownload(
-                    'qf-flg-7136-plate.stl',
-                    generateGasketAsciiStl(bracketInput),
-                    'application/sla',
+                  const bytes = exportManifoldBinaryStl(manifoldPlateMesh);
+                  triggerBinaryDownload('qf-flg-7136-watertight.stl', bytes, 'application/sla');
+                  setExportStatus(
+                    `Downloaded Watertight Binary STL (${manifoldReport.triangleCount} tris, Vol ${manifoldReport.signedVolumeIn3} in³, χ=${manifoldReport.eulerCharacteristic}).`,
                   );
-                  setExportStatus('Downloaded ASCII STL mesh (qf-flg-7136-plate.stl).');
                 }}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#101721] border border-[#2a3b50] text-slate-200 hover:border-sky-400 rounded-sm cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-500/15 border border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/25 rounded-sm cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" /> ASCII STL (.stl)
+                <Download className="w-3.5 h-3.5" /> Watertight Binary STL
               </button>
 
               <button
@@ -649,6 +891,17 @@ export function PartsMatrixTab({
           </div>
 
           <div
+            data-testid="watertight-manifold-badge"
+            className={`p-2 border rounded-sm text-[10px] ${
+              manifoldReport.isWatertight
+                ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+                : 'border-rose-500/40 bg-rose-950/20 text-rose-300'
+            }`}
+          >
+            {manifoldReport.notes}
+          </div>
+
+          <div
             data-testid="step-capability-notice"
             className="p-2.5 border border-amber-500/40 bg-amber-950/20 rounded-sm space-y-1 text-[10px]"
           >
@@ -663,6 +916,74 @@ export function PartsMatrixTab({
           </div>
         </section>
       </div>
+
+      {/* PROVENANCE LAYER & CONFLICT AUDITOR */}
+      <section
+        data-testid="provenance-audit-section"
+        className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden font-mono text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#243244] bg-[#101721]">
+          <div>
+            <h2 className="text-xs font-semibold tracking-wider text-sky-300">
+              PROVENANCE LAYER &amp; CONFLICT AUDITOR ({effectiveEngine.id})
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">{provenanceAudit.verdict}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            {(
+              [
+                { id: 'ALL', lbl: `ALL (${provenanceAudit.records.length})` },
+                { id: 'sourced', lbl: `SOURCED (${provenanceAudit.counts.sourced})` },
+                { id: 'calculated', lbl: `CALC (${provenanceAudit.counts.calculated})` },
+                { id: 'assumed', lbl: `ASSUMED (${provenanceAudit.counts.assumed})` },
+                { id: 'unmapped', lbl: `UNMAPPED (${provenanceAudit.counts.unmapped})` },
+                { id: 'CONFLICTS', lbl: `CONFLICTS (${provenanceAudit.conflicts.length})` },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setProvFilter(f.id)}
+                className={`px-2 py-1 rounded-sm border cursor-pointer ${
+                  provFilter === f.id
+                    ? 'bg-sky-500 text-slate-950 border-sky-400 font-bold'
+                    : 'bg-[#080d14] border-[#263549] text-slate-300'
+                }`}
+              >
+                {f.lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="overflow-x-auto max-h-[260px]">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#243244] bg-[#111925] text-[10px] text-slate-400">
+                <th className="py-2 px-4">PARAMETER</th>
+                <th className="py-2 px-4">VALUE</th>
+                <th className="py-2 px-4">TAG</th>
+                <th className="py-2 px-4">SOURCE / BASIS</th>
+                <th className="py-2 px-4">CONFLICT / GATE NOTE</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1c2838] text-[11px]">
+              {filteredProvenanceRecords.map((rec) => (
+                <tr key={rec.id} className="hover:bg-[#101823]">
+                  <td className="py-2 px-4 text-slate-100 font-semibold whitespace-nowrap">{rec.label}</td>
+                  <td className="py-2 px-4 text-sky-300 tabular-nums whitespace-nowrap">
+                    {rec.valueDisplay} {rec.valueDisplay !== 'UNMAPPED' ? rec.unit : ''}
+                  </td>
+                  <td className="py-2 px-4">
+                    <ProvenanceBadge tag={rec.tag.toUpperCase()} />
+                  </td>
+                  <td className="py-2 px-4 text-slate-400">{rec.source}</td>
+                  <td className="py-2 px-4 text-amber-300">{rec.conflictFlag ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* MANIFOLD FIT SECTION (SOURCED / DERIVED / NEEDING RAY'S MEASUREMENT) */}
       <section
@@ -743,6 +1064,13 @@ export function PartsMatrixTab({
           </div>
         </div>
       </section>
+
+      {/* 10-SYSTEM AUTOMOBILE PARTS KNOWLEDGE LOADER INTO 3D MODEL */}
+      <AutoPartsLoaderPanel
+        selectedAutoPartId={loadedAutoPart?.id ?? null}
+        onSelectAutoPart={(part) => onSelectAutoPart?.(part)}
+        onLocateOnEngine={(assemblyPartId) => onJumpToBenchPart?.(assemblyPartId)}
+      />
 
       {/* AEROFORGE 42-VEHICLE, ENGINE & SUPPLIER CATALOG (1908 MODEL T – TODAY) */}
       <VehicleCatalogBrowser

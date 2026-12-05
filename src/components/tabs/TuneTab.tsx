@@ -1,5 +1,11 @@
-import { CheckCircle2, AlertTriangle, RotateCcw, Flame } from 'lucide-react';
+import { useMemo } from 'react';
+import { CheckCircle2, AlertTriangle, RotateCcw, Flame, Cpu } from 'lucide-react';
 import { DEFAULT_TUNE_PARAMS, TuneParams } from '../../data/sbc350Data';
+import {
+  computeEngineDerivedSpecs,
+  ParametricEngineSpec,
+  resolveParametricEngine,
+} from '../../data/parametricEngines';
 import { evaluateTuneState } from '../../utils/engineMath';
 import {
   FailureFaultMode,
@@ -11,6 +17,7 @@ interface TuneTabProps {
   onChangeTune: (next: TuneParams) => void;
   faultMode: FailureFaultMode;
   onChangeFaultMode: (mode: FailureFaultMode) => void;
+  loadedEngineSpec?: ParametricEngineSpec;
   onQuickSaveBuild?: () => void;
   onOpenBuildsCompare?: () => void;
   savedBuildsCount?: number;
@@ -84,10 +91,19 @@ export function TuneTab({
   onChangeTune,
   faultMode,
   onChangeFaultMode,
+  loadedEngineSpec,
   onQuickSaveBuild,
   onOpenBuildsCompare,
   savedBuildsCount = 0,
 }: TuneTabProps) {
+  const effectiveEngine = useMemo(
+    () => loadedEngineSpec ?? resolveParametricEngine('SBC 350'),
+    [loadedEngineSpec],
+  );
+  const derivedEngine = useMemo(
+    () => computeEngineDerivedSpecs(effectiveEngine),
+    [effectiveEngine],
+  );
   const evaluation = evaluateTuneState(tune);
   const faultSim = simulateWhatIfFault(faultMode, {
     rpm: tune.rpm,
@@ -119,6 +135,29 @@ export function TuneTab({
 
   return (
     <div className="space-y-4">
+      {/* Synced Parametric Engine Readout */}
+      <div
+        data-testid="tune-loaded-engine-bar"
+        className="flex flex-wrap items-center justify-between gap-3 border border-[#243244] bg-[#0b1017] rounded-md px-4 py-2 font-mono text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Cpu className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="text-slate-400">ACTIVE ENGINE:</span>
+          <strong className="text-sky-300">{effectiveEngine.name}</strong>
+          <span className="text-slate-400 tabular-nums">
+            ({effectiveEngine.layout}-{effectiveEngine.cylinders} · {derivedEngine.displacementCid} CID · Bore {effectiveEngine.boreIn.toFixed(3)}&quot; × Stroke {effectiveEngine.strokeIn.toFixed(3)}&quot;)
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums">
+          <span className="text-emerald-300">
+            REF: {effectiveEngine.peakHp} HP @ {effectiveEngine.peakHpRpm.toLocaleString()} / {effectiveEngine.peakTqLbFt} lb-ft
+          </span>
+          <span className="text-amber-300">
+            REDLINE: {effectiveEngine.redlineRpm.toLocaleString()} RPM
+          </span>
+        </div>
+      </div>
+
       {/* Coupled What-If / Failure Simulation Strip */}
       <div
         data-testid="tune-fault-strip"
@@ -200,8 +239,8 @@ export function TuneTab({
         <ArcGauge
           label="RPM"
           valueText={tune.rpm.toLocaleString()}
-          ratio={tune.rpm / 6200}
-          accent="sky"
+          ratio={tune.rpm / Math.max(4500, effectiveEngine.redlineRpm)}
+          accent={tune.rpm > effectiveEngine.redlineRpm * 0.94 ? 'rose' : 'sky'}
         />
         <ArcGauge
           label="OIL PSI"

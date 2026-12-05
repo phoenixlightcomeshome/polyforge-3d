@@ -158,22 +158,26 @@ export function DraftModule({ studioState, solidSpecs }: DraftModuleProps) {
   const handleImportDxf = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const parsed = parseDraftDxf(text, activeLayerId);
-    if (parsed.length > 0) {
-      // Scale incoming inch coordinates cleanly onto the sheet
-      const scaled = parsed.map((ent) => ({
-        ...ent,
-        x1: 210 + ent.x1 * 12,
-        y1: 148 - ent.y1 * 12,
-        x2: 210 + ent.x2 * 12,
-        y2: 148 - ent.y2 * 12,
-        r: ent.r ? ent.r * 12 : undefined,
-      }));
-      setEntities((prev) => [...prev, ...scaled]);
-      setDxfStatus(`Imported ${parsed.length} DXF entities from "${file.name}".`);
-    } else {
-      setDxfStatus(`No LINE/CIRCLE entities found in "${file.name}".`);
+    try {
+      const text = await file.text();
+      const parsed = parseDraftDxf(text, activeLayerId);
+      if (parsed.length > 0) {
+        // Scale incoming inch coordinates cleanly onto the sheet
+        const scaled = parsed.map((ent) => ({
+          ...ent,
+          x1: 210 + ent.x1 * 12,
+          y1: 148 - ent.y1 * 12,
+          x2: 210 + ent.x2 * 12,
+          y2: 148 - ent.y2 * 12,
+          r: ent.r ? ent.r * 12 : undefined,
+        }));
+        setEntities((prev) => [...prev, ...scaled]);
+        setDxfStatus(`Imported ${parsed.length} DXF entities from "${file.name}".`);
+      } else {
+        setDxfStatus(`No LINE/CIRCLE entities found in "${file.name}".`);
+      }
+    } catch {
+      setDxfStatus(`Could not read DXF file "${file.name}".`);
     }
     e.target.value = '';
   };
