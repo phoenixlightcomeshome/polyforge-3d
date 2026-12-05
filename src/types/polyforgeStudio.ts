@@ -256,7 +256,7 @@ export interface DraftEntity {
   points?: Array<{ x: number; y: number }>;
 }
 
-export type SheetSize = 'A3' | 'A2' | 'A1';
+export type SheetSize = 'A4' | 'A3' | 'A2' | 'A1' | 'A0';
 export type ProjectionAngle = 'Third-Angle' | 'First-Angle';
 
 export interface TitleBlockData {

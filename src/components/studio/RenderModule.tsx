@@ -243,12 +243,11 @@ export function RenderModule({
         <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
           {(
             [
-              { key: 'rayTraceReflections', label: 'Ray-Trace Reflections' },
-              { key: 'globalIllumination', label: 'Global Illumination' },
-              { key: 'softShadows', label: 'Soft Shadows' },
-              { key: 'ambientOcclusion', label: 'AO' },
-              { key: 'denoise', label: 'Denoise' },
-              { key: 'causticsEnabled', label: 'Caustics' },
+              { key: 'rayTraceReflections', label: 'PMREM Env Reflections', built: true },
+              { key: 'globalIllumination', label: 'IBL Ambient Fill', built: true },
+              { key: 'softShadows', label: 'Soft Shadows', built: true },
+              { key: 'ambientOcclusion', label: 'AO (SSAO)', built: true },
+              { key: 'causticsEnabled', label: 'Specular Caustics Spot (Approx)', built: true },
             ] as const
           ).map((t) => {
             const active = state[t.key];
@@ -269,14 +268,49 @@ export function RenderModule({
               </button>
             );
           })}
+          <button
+            type="button"
+            disabled
+            title="Requires dedicated compute OpenImageDenoise pass — not active in browser raster mode"
+            className="px-2 py-1 rounded-sm border bg-[#0b1017] border-amber-500/35 text-amber-300/70 cursor-not-allowed"
+          >
+            AI Denoise (Not Built)
+          </button>
         </div>
       </div>
 
-      {hardwareCheck.detectedTier === 'Minimum' && (
-        <div className="px-3.5 py-2 bg-amber-950/30 border border-amber-500/40 rounded-sm font-mono text-[11px] text-amber-200">
-          Hardware note ({hardwareCheck.gpuRenderer ?? 'WebGL2'}): Ray-traced reflections & GI run as calibrated PBR raster approximation; real-time hardware ray tracing requires Recommended tier or better.
+      <div
+        data-testid="render-capability-notice"
+        className="px-3.5 py-2 bg-[#0d1520] border border-amber-500/40 rounded-sm font-mono text-[11px] space-y-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-slate-200">
+            {hardwareCheck.detectedTier === 'Minimum' ? (
+              <>
+                Active raster passes: <strong className="text-emerald-300">Dynamic PMREM HDRI · RectAreaLight · Physical PBR (IOR/Clearcoat)</strong>
+                <span className="text-slate-400"> (SSAO / Bloom / Bokeh skipped on software GL / Minimum GPU)</span>
+              </>
+            ) : (
+              <>
+                GPU WebGL2 passes active: <strong className="text-emerald-300">Dynamic PMREM HDRI · SSAO · Bloom · Bokeh DoF · RectAreaLight · Physical PBR</strong>
+              </>
+            )}
+            <span className="text-slate-400"> ({hardwareCheck.gpuRenderer ?? 'WebGL2'} · {hardwareCheck.detectedTier})</span>
+          </span>
+          <span className="px-2 py-0.5 bg-amber-950/60 border border-amber-500/50 text-amber-300 text-[10px] font-semibold">
+            NOT YET WORKING (RASTER): True BVH Path-Tracing · Multi-Bounce GI · Refractive Caustics · AI OpenImageDenoise
+          </span>
         </div>
-      )}
+        <div
+          data-testid="render-unified-benchmark"
+          className="text-[10px] text-sky-200/90 border-t border-[#1e2c3e] pt-1 flex flex-wrap justify-between gap-2"
+        >
+          <span>
+            UNIFIED STUDIO ADVANTAGE: Live parametric edits across Modeler + Draft + Workspace + Render + Video + Space Parts with zero export lag, no separate purchase, and no subscription.
+          </span>
+          <span className="text-slate-400">Built for Ray&apos;s SBC 350 &amp; Aerospace parts</span>
+        </div>
+      </div>
 
       {/* Main Split: 3D Drop-Target Render Canvas | Controls Column */}
       <div className="grid grid-cols-1 xl:grid-cols-[1fr_410px] gap-3">
@@ -809,7 +843,7 @@ export function RenderModule({
 
                   <label className="block space-y-0.5">
                     <div className="flex justify-between text-[10px] text-slate-400">
-                      <span>Depth of Field F-Stop</span>
+                      <span>Depth of Field F-Stop (GPU BokehPass)</span>
                       <span className="text-amber-300">f/{state.fStop.toFixed(1)}</span>
                     </div>
                     <input
@@ -818,37 +852,56 @@ export function RenderModule({
                       max={16}
                       step={0.2}
                       value={state.fStop}
-                      onChange={(e) =>
-                        onChangeState((prev) => ({ ...prev, fStop: Number(e.target.value) }))
-                      }
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        onChangeState((prev) => ({
+                          ...prev,
+                          fStop: val,
+                          dofEnabled: val < 12 ? true : prev.dofEnabled,
+                        }));
+                      }}
                       className="w-full accent-amber-400"
                     />
                   </label>
 
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="render-dof-toggle"
+                      onClick={() =>
+                        onChangeState((prev) => ({ ...prev, dofEnabled: !prev.dofEnabled }))
+                      }
+                      className={`py-1.5 rounded-sm border cursor-pointer text-[10px] ${
+                        state.dofEnabled
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-semibold'
+                          : 'bg-[#090d12] border-[#263549] text-slate-400'
+                      }`}
+                    >
+                      DoF {state.dofEnabled ? 'ON' : 'OFF'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setClickToFocus((c) => !c)}
-                      className={`py-1.5 rounded-sm border cursor-pointer ${
+                      className={`py-1.5 rounded-sm border cursor-pointer text-[10px] ${
                         clickToFocus
                           ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                           : 'bg-[#090d12] border-[#263549] text-slate-300'
                       }`}
                     >
-                      {clickToFocus ? 'Click Part to Focus...' : 'Click-to-Focus'}
+                      {clickToFocus ? 'Click Part...' : 'Focus Pick'}
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         onChangeState((prev) => ({ ...prev, turntableAuto: !prev.turntableAuto }))
                       }
-                      className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-sm border cursor-pointer ${
+                      className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-sm border cursor-pointer text-[10px] ${
                         state.turntableAuto
                           ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
                           : 'bg-[#090d12] border-[#263549] text-slate-300'
                       }`}
                     >
-                      <RotateCw className="w-3.5 h-3.5" />
+                      <RotateCw className="w-3 h-3" />
                       Turntable
                     </button>
                   </div>

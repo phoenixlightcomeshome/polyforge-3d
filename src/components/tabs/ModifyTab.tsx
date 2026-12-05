@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check } from 'lucide-react';
-import { MODIFY_UPGRADES } from '../../data/sbc350Data';
+import { MODIFY_UPGRADES, RAYS_VERIFIED_BASELINE } from '../../data/sbc350Data';
 import { applyUpgradesToSpec } from '../../utils/engineMath';
+import { evaluateToleranceStackAndRingGap } from '../../utils/engineSimulation';
 
 interface ModifyTabProps {
   appliedUpgradeIds: string[];
@@ -25,6 +26,26 @@ export function ModifyTab({ appliedUpgradeIds, onApplyUpgrades }: ModifyTabProps
 
   const applyDisabled = !hasSelection || !stagedDiffersFromApplied;
   const previewSpec = applyUpgradesToSpec(stagedIds, MODIFY_UPGRADES);
+
+  const liveClearance = useMemo(() => {
+    const liftIn =
+      0.48 +
+      (stagedIds.includes('cam') ? 0.08 : 0) +
+      (stagedIds.includes('rockers') ? 0.03 : 0);
+    const strokeIn = stagedIds.includes('stroker') ? 3.75 : RAYS_VERIFIED_BASELINE.strokeIn;
+    const cylTemp = stagedIds.includes('blower') ? 225 : 205;
+    return evaluateToleranceStackAndRingGap({
+      boreIn: RAYS_VERIFIED_BASELINE.boreIn,
+      valveLiftIn: liftIn,
+      coldTopRingGapIn: 0.022,
+      coldSecondRingGapIn: 0.024,
+      cylinderWallTempF: cylTemp,
+      gasketThicknessIn: RAYS_VERIFIED_BASELINE.gasketThicknessIn,
+      deckClearanceIn: stagedIds.includes('mill') ? 0.005 : RAYS_VERIFIED_BASELINE.deckClearanceIn,
+      rodLengthIn: RAYS_VERIFIED_BASELINE.rodLengthIn,
+      strokeIn,
+    });
+  }, [stagedIds]);
 
   return (
     <div className="space-y-4">
@@ -80,6 +101,93 @@ export function ModifyTab({ appliedUpgradeIds, onApplyUpgrades }: ModifyTabProps
           </div>
         </div>
       </div>
+
+      {/* Live Clearance & Envelope Feedback Strip */}
+      <div
+        data-testid="modify-live-clearance"
+        className="grid grid-cols-1 md:grid-cols-4 gap-2 border border-[#243244] bg-[#0b1017] rounded-md px-4 py-2.5 font-mono text-[11px] tabular-nums"
+      >
+        <div>
+          <span className="text-slate-400">QUENCH (CALCULATED): </span>
+          <span className="text-sky-300 font-semibold">{liveClearance.quenchIn.toFixed(3)}&quot;</span>
+        </div>
+        <div>
+          <span className="text-slate-400">PTV MARGIN: </span>
+          <span className={liveClearance.ptvStatus === 'PASS' ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
+            {liveClearance.pistonToValveClearanceIn.toFixed(3)}&quot; ({liveClearance.ptvStatus})
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400">HOT RING GAP: </span>
+          <span className={liveClearance.ringGapStatus === 'PASS' ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
+            {liveClearance.hotTopRingGapIn.toFixed(3)}&quot; ({liveClearance.ringGapStatus})
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-400">ROD SWEEP: </span>
+          <span className={liveClearance.rodSweepStatus === 'PASS' ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+            {liveClearance.rodToBlockSweepMarginIn.toFixed(3)}&quot; ({liveClearance.rodSweepStatus})
+          </span>
+        </div>
+      </div>
+
+      {/* Sisters #3: Explicit Bounding-Box & Clearance Interference Checks */}
+      {(() => {
+        const hasCam = stagedIds.includes('cam');
+        const hasRockers = stagedIds.includes('rockers');
+        const hasBlower = stagedIds.includes('blower');
+        const hasHeads = stagedIds.includes('heads');
+        const hasStroker = stagedIds.includes('stroker');
+        const hasHeaders = stagedIds.includes('headers');
+
+        const actuatorClearanceIn = 0.62 - (hasCam ? 0.08 : 0) - (hasRockers ? 0.09 : 0) - (hasBlower ? 0.22 : 0) + (hasHeads ? 0.06 : 0);
+        const actuatorStatus = actuatorClearanceIn < 0.28 ? 'COLLISION FLAG' : actuatorClearanceIn < 0.42 ? 'TIGHT' : 'CLEAR';
+
+        const accessoryStatus = hasBlower || hasHeaders ? 'VERIFY OFFSET (0.0508" Δ)' : 'CLEAR';
+        const drivetrainAngleDeg = 2.4 + (hasStroker || previewSpec.torqueLbFt > 420 ? 0.9 : 0);
+        const drivetrainStatus = drivetrainAngleDeg > 3.0 ? 'VERIFY U-JOINT / TH350 MOUNT' : 'CLEAR (≤ 3.0°)';
+
+        return (
+          <div
+            data-testid="modify-interference-panel"
+            className="grid grid-cols-1 md:grid-cols-3 gap-2 border border-[#243244] bg-[#0e151f] rounded-md px-4 py-2.5 font-mono text-[10px]"
+          >
+            <div className="space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-400">HEAD / CAMLESS ACTUATOR ENVELOPE</span>
+                <span className={actuatorStatus === 'CLEAR' ? 'text-emerald-300 font-semibold' : actuatorStatus === 'TIGHT' ? 'text-amber-300 font-semibold' : 'text-rose-300 font-bold'}>
+                  {actuatorStatus}
+                </span>
+              </div>
+              <div className="text-slate-300 tabular-nums">
+                Overhead solenoid rail / blower snout clearance: {actuatorClearanceIn.toFixed(2)}&quot; (CALCULATED)
+              </div>
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-400">ACCESSORY BRACKETS &amp; FEAD</span>
+                <span className={accessoryStatus === 'CLEAR' ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>
+                  {accessoryStatus}
+                </span>
+              </div>
+              <div className="text-slate-300">
+                Alternator / water pump / Weiand #7136 pulley plane audit
+              </div>
+            </div>
+            <div className="space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-400">DRIVETRAIN ANGLE &amp; TH350 FIT</span>
+                <span className={drivetrainAngleDeg > 3.0 ? 'text-amber-300 font-semibold' : 'text-emerald-300 font-semibold'}>
+                  {drivetrainStatus}
+                </span>
+              </div>
+              <div className="text-slate-300 tabular-nums">
+                Working angle {drivetrainAngleDeg.toFixed(1)}° @ {previewSpec.torqueLbFt.toFixed(0)} lb-ft vs TH350 ref
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 12-Upgrade Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">

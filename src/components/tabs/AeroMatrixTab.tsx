@@ -38,6 +38,15 @@ import {
   evaluateToleranceFitCheck,
   ToleranceFitCheckResult,
 } from '../../utils/engineMath';
+import {
+  AUTO_MATRIX_DATA_PACKS,
+  AUTO_MATRIX_MANUFACTURERS,
+  CATALOG_VEHICLES_42,
+  GEARBOX_CONFIGS,
+  PARTS_CATEGORIES_SUMMARY,
+} from '../../data/aeroforgeCatalog';
+import { triggerTextFileDownload } from '../../utils/exportGenerators';
+import { VehicleCatalogBrowser } from '../shared/VehicleCatalogBrowser';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
 import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
 
@@ -52,6 +61,15 @@ type StudioSection =
   | 'cad-modules'
   | 'tools-lessons';
 
+type AutoMatrixTabId =
+  | 'manufacturers'
+  | 'families'
+  | 'engines-3d'
+  | 'transmissions'
+  | 'categories'
+  | 'data-packs';
+type AutoMatrixMode = 'Library' | 'Coverage' | 'Export';
+
 const REF_TABS: RefSubTab[] = [
   'Materials',
   'Design Methods',
@@ -62,7 +80,7 @@ const REF_TABS: RefSubTab[] = [
 
 const STUDIO_SECTIONS: Array<{ id: StudioSection; label: string; icon: typeof Layers }> = [
   { id: 'overview', label: 'Matrix & Reference', icon: Layers },
-  { id: 'catalog', label: 'Catalog (38 Models)', icon: FileSpreadsheet },
+  { id: 'catalog', label: 'Catalog (42 Vehicles + 38)', icon: FileSpreadsheet },
   { id: 'engine-block', label: 'Engine Block (7 Tabs)', icon: Wrench },
   { id: 'manifold-seq', label: 'Manifold Seq (16)', icon: Cpu },
   { id: 'dyno-powertrain', label: 'Dyno Lab & Powertrain', icon: Gauge },
@@ -76,6 +94,7 @@ interface AeroMatrixTabProps {
   selectedTransmissionId: string;
   onSelectEngine: (engineId: string) => void;
   onSelectTransmission: (transId: string) => void;
+  onLoadCatalogIn3d?: (engineId: string, transPairing?: string, label?: string) => void;
   onOpenDrawingRoom?: (sheetNo: string) => void;
 }
 
@@ -100,6 +119,7 @@ export function AeroMatrixTab({
   selectedTransmissionId,
   onSelectEngine,
   onSelectTransmission,
+  onLoadCatalogIn3d,
   onOpenDrawingRoom,
 }: AeroMatrixTabProps) {
   const [studioSection, setStudioSection] = useState<StudioSection>('overview');
@@ -114,6 +134,9 @@ export function AeroMatrixTab({
   const [catalogPreview, setCatalogPreview] = useState<PreviewPartModel>('orange-block');
   const [dynoMode, setDynoMode] = useState<'revb' | 'carb' | 'mpfi'>('carb');
   const [axleRatio, setAxleRatio] = useState(3.73);
+  const [matrixTab, setMatrixTab] = useState<AutoMatrixTabId>('manufacturers');
+  const [matrixMode, setMatrixMode] = useState<AutoMatrixMode>('Library');
+  const [matrixExportStatus, setMatrixExportStatus] = useState<string | null>(null);
 
   const selectedEngine =
     AEROFORGE_ENGINES_12.find((e) => e.id === selectedEngineId) ?? AEROFORGE_ENGINES_12[0];
@@ -729,9 +752,18 @@ export function AeroMatrixTab({
         </>
       )}
 
-      {/* SECTION 2: Catalog (38 Models / 12 Engines / 20 Transmissions — Packet 3) */}
+      {/* SECTION 2: Catalog (42 Vehicles + 38 Models / 12 Engines / 20 Transmissions — Packet 3) */}
       {studioSection === 'catalog' && (
         <section className="space-y-4">
+          <VehicleCatalogBrowser
+            selectedEngineId={selectedEngineId}
+            compact
+            onLoadIn3d={(engId, transPairing, label) => {
+              onSelectEngine(engId);
+              onLoadCatalogIn3d?.(engId, transPairing, label);
+            }}
+          />
+
           <div className="border border-amber-500/40 bg-amber-950/15 px-4 py-2.5 rounded-md font-mono text-xs text-amber-200 flex flex-wrap justify-between gap-2">
             <span>
               HONESTY NOTE: Built directly from AeroForge &quot;engineblock packet 3&quot; library (38 models, 12 engines, 20 transmissions). Area 9 was unwired in live v20 app.
@@ -959,27 +991,387 @@ export function AeroMatrixTab({
 
       {/* SECTION 6: Future Draw + Auto Matrix */}
       {studioSection === 'future-draw' && (
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-3 font-mono text-xs">
-          {FUTURE_DRAW_MODULES.map((m) => (
-            <div key={m.id} className="border border-[#243244] bg-[#0b1017] p-4 rounded-md space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sky-300 font-semibold">{m.title}</span>
-                <span
-                  className={`text-[11px] font-semibold ${
-                    m.status === 'ACTIVE'
-                      ? 'text-emerald-400'
-                      : m.status === 'NOT YET WORKING'
-                        ? 'text-rose-400'
-                        : 'text-amber-300'
+        <section className="space-y-4 font-mono text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {FUTURE_DRAW_MODULES.map((m) => (
+              <div key={m.id} className="border border-[#243244] bg-[#0b1017] p-4 rounded-md space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sky-300 font-semibold">{m.title}</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      m.status === 'ACTIVE'
+                        ? 'text-emerald-400'
+                        : m.status === 'NOT YET WORKING'
+                          ? 'text-rose-400'
+                          : 'text-amber-300'
+                    }`}
+                  >
+                    {m.status}
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-500">{m.packet}</div>
+                <p className="font-sans text-slate-300">{m.note}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* 6-Tab Auto Matrix Explorer (Library / Coverage / Export) */}
+          <div
+            data-testid="auto-matrix-explorer"
+            className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[#243244] bg-[#101721] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-semibold tracking-wider text-sky-300">
+                  AUTO MATRIX EXPLORER — SHARED CATALOG, POWERTRAIN &amp; DATA PACKETS
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Linked standards: ASME Y14.5-2018 · SAE J429 · SAE J1349 · ISO 128 · Grows in packets only on Ray&apos;s go
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5" role="group" aria-label="Auto Matrix Modes">
+                {(['Library', 'Coverage', 'Export'] as AutoMatrixMode[]).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`automatrix-mode-${mode.toLowerCase()}`}
+                    onClick={() => setMatrixMode(mode)}
+                    className={`px-2.5 py-1 text-[11px] border rounded-sm cursor-pointer ${
+                      matrixMode === mode
+                        ? 'bg-amber-400 text-slate-950 border-amber-300 font-bold'
+                        : 'bg-[#0b1017] border-[#263549] text-slate-300 hover:border-amber-400/60'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 6 Auto Matrix Sub-Tabs */}
+            <div className="px-4 py-2 border-b border-[#1c2838] bg-[#0e151f] flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'manufacturers', label: 'Manufacturers' },
+                  { id: 'families', label: 'Engine Families' },
+                  { id: 'engines-3d', label: 'Engines & 3D Config' },
+                  { id: 'transmissions', label: 'Transmissions' },
+                  { id: 'categories', label: 'Parts Categories' },
+                  { id: 'data-packs', label: 'Data Packs' },
+                ] as Array<{ id: AutoMatrixTabId; label: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`automatrix-tab-${tab.id}`}
+                  onClick={() => setMatrixTab(tab.id)}
+                  className={`px-2.5 py-1 text-[11px] border rounded-sm cursor-pointer ${
+                    matrixTab === tab.id
+                      ? 'bg-sky-500 text-slate-950 border-sky-400 font-bold'
+                      : 'bg-[#0b1017] border-[#243244] text-slate-300 hover:border-sky-400/60'
                   }`}
                 >
-                  {m.status}
-                </span>
-              </div>
-              <div className="text-[10px] text-slate-500">{m.packet}</div>
-              <p className="font-sans text-slate-300">{m.note}</p>
+                  {tab.label}
+                </button>
+              ))}
             </div>
-          ))}
+
+            {matrixMode === 'Library' && (
+              <div className="p-4">
+                {matrixTab === 'manufacturers' && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#243244] text-[10px] text-slate-400">
+                          <th className="py-2 px-3">MANUFACTURER</th>
+                          <th className="py-2 px-3">REGION</th>
+                          <th className="py-2 px-3">YEARS</th>
+                          <th className="py-2 px-3">FAMILIES</th>
+                          <th className="py-2 px-3">STANDARDS LINKED</th>
+                          <th className="py-2 px-3 text-right">CATALOG UNITS</th>
+                          <th className="py-2 px-3">PROVENANCE</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1b2736] text-[11px]">
+                        {AUTO_MATRIX_MANUFACTURERS.map((m) => (
+                          <tr key={m.id} className="hover:bg-[#101823]">
+                            <td className="py-2 px-3 text-sky-300 font-semibold">{m.name}</td>
+                            <td className="py-2 px-3 text-slate-300">{m.region}</td>
+                            <td className="py-2 px-3 text-amber-300 tabular-nums">{m.yearsCovered}</td>
+                            <td className="py-2 px-3 text-slate-300">{m.families.join(', ')}</td>
+                            <td className="py-2 px-3 text-emerald-300">{m.standardsLinked}</td>
+                            <td className="py-2 px-3 text-right tabular-nums text-slate-100">{m.modelCountInCatalog}</td>
+                            <td className="py-2 px-3">
+                              <ProvenanceTagBadge tag={m.provenance} />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {matrixTab === 'families' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {Array.from(
+                      CATALOG_VEHICLES_42.reduce((acc, v) => {
+                        const existing = acc.get(v.engineFamily);
+                        if (existing) {
+                          existing.count += 1;
+                          existing.minHp = Math.min(existing.minHp, v.hp);
+                          existing.maxHp = Math.max(existing.maxHp, v.hp);
+                          existing.sampleVehicle = `${existing.sampleVehicle}, ${v.year} ${v.make}`;
+                        } else {
+                          acc.set(v.engineFamily, {
+                            family: v.engineFamily,
+                            count: 1,
+                            minHp: v.hp,
+                            maxHp: v.hp,
+                            sampleVehicle: `${v.year} ${v.make}`,
+                            provenance: v.provenance,
+                          });
+                        }
+                        return acc;
+                      }, new Map<string, { family: string; count: number; minHp: number; maxHp: number; sampleVehicle: string; provenance: ProvenanceTag }>()),
+                    ).map(([, fam]) => (
+                      <div key={fam.family} className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sky-300 font-semibold">{fam.family}</span>
+                          <ProvenanceTagBadge tag={fam.provenance} />
+                        </div>
+                        <div className="text-[11px] text-emerald-300 tabular-nums">
+                          {fam.minHp === fam.maxHp ? `${fam.minHp} HP` : `${fam.minHp}–${fam.maxHp} HP`} · {fam.count} catalog entry(s)
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">{fam.sampleVehicle}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {matrixTab === 'engines-3d' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {AEROFORGE_ENGINES_12.map((eng) => (
+                      <div
+                        key={eng.id}
+                        className={`p-3 border rounded-sm flex items-center justify-between gap-3 ${
+                          eng.id === selectedEngineId
+                            ? 'border-sky-400 bg-sky-500/15'
+                            : 'border-[#1f2d3f] bg-[#0e151f]'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-slate-100 font-semibold">{eng.name}</div>
+                          <div className="text-[10px] text-slate-400 tabular-nums">
+                            {eng.ci} CID · {eng.hp} HP / {eng.tq} TQ · {eng.material}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <ProvenanceTagBadge tag={eng.provenance} />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectEngine(eng.id);
+                              onLoadCatalogIn3d?.(eng.id, undefined, eng.name);
+                            }}
+                            className="px-2.5 py-1 bg-sky-500 text-slate-950 font-bold text-[10px] rounded-sm hover:bg-sky-400 cursor-pointer"
+                          >
+                            Load in 3D
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {matrixTab === 'transmissions' && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {GEARBOX_CONFIGS.map((gb) => (
+                        <div
+                          key={gb.id}
+                          className={`p-3 border rounded-sm space-y-1.5 ${
+                            gb.id === selectedTransmissionId
+                              ? 'border-amber-400 bg-amber-950/20'
+                              : 'border-[#1f2d3f] bg-[#0e151f]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-amber-300 font-semibold">{gb.shortLabel}</span>
+                            <ProvenanceTagBadge tag={gb.provenance} />
+                          </div>
+                          <div className="text-[11px] text-slate-200">
+                            {gb.speeds}-Spd {gb.type} · 1st {gb.firstGear.toFixed(2)}:1 · Max {gb.maxTorqueLbFt} lb-ft
+                          </div>
+                          <div className="text-[10px] text-slate-400">{gb.gearAlloy}</div>
+                          <button
+                            type="button"
+                            onClick={() => onSelectTransmission(gb.id)}
+                            className="px-2.5 py-1 border border-sky-500/50 bg-sky-500/15 text-sky-300 text-[10px] rounded-sm hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            Pair w/ Engine
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Extended Packet 3 Transmissions indexed: {AEROFORGE_TRANSMISSIONS_20.length} total reference ratios.
+                    </div>
+                  </div>
+                )}
+
+                {matrixTab === 'categories' && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {PARTS_CATEGORIES_SUMMARY.map((cat) => (
+                      <div key={cat.category} className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-sky-300 font-semibold">{cat.category}</span>
+                          <span className="text-emerald-300 tabular-nums">{cat.count} parts</span>
+                        </div>
+                        <div className="text-[10px] text-amber-300">{cat.standard}</div>
+                        <div className="text-[11px] text-slate-300 font-sans">{cat.featured}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {matrixTab === 'data-packs' && (
+                  <div className="space-y-2">
+                    <div className="p-2.5 border border-amber-500/40 bg-amber-950/20 text-amber-200 text-[11px] rounded-sm">
+                      GOVERNANCE RULE: Grows in packets only on Ray&apos;s go. Packet 4 physical measurements are required before CAM NC or Release-for-Shop unlocks.
+                    </div>
+                    {AUTO_MATRIX_DATA_PACKS.map((pk) => (
+                      <div
+                        key={pk.id}
+                        className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="text-slate-100 font-semibold">{pk.packetName}</div>
+                          <div className="text-[10px] text-slate-400">{pk.scope}</div>
+                          <div className="text-[10px] text-sky-300 mt-0.5">{pk.note}</div>
+                        </div>
+                        <div className="text-right space-y-1">
+                          <ProvenanceTagBadge tag={pk.provenance} />
+                          <div
+                            className={`text-[10px] font-bold ${
+                              pk.status === 'INSTALLED' ? 'text-emerald-300' : 'text-amber-300'
+                            }`}
+                          >
+                            {pk.status} ({pk.recordsCount})
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {matrixMode === 'Coverage' && (
+              <div className="p-4 space-y-4">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                  <div className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm">
+                    <div className="text-[10px] text-slate-400">TIMELINE COVERAGE</div>
+                    <div className="text-base font-bold text-amber-300 mt-0.5">1908–2026</div>
+                    <div className="text-[10px] text-slate-400">Model T through Ray SBC 350</div>
+                  </div>
+                  <div className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm">
+                    <div className="text-[10px] text-slate-400">VEHICLE CATALOG</div>
+                    <div className="text-base font-bold text-sky-300 mt-0.5">{CATALOG_VEHICLES_42.length} vehicles</div>
+                    <div className="text-[10px] text-slate-400">
+                      {CATALOG_VEHICLES_42.filter((v) => v.load3dEngineId).length} directly 3D-loadable
+                    </div>
+                  </div>
+                  <div className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm">
+                    <div className="text-[10px] text-slate-400">STANDARDS LINKED</div>
+                    <div className="text-base font-bold text-emerald-300 mt-0.5">ASME Y14.5 · SAE J429</div>
+                    <div className="text-[10px] text-slate-400">ISO 128-20 · SAE J1349</div>
+                  </div>
+                  <div className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm">
+                    <div className="text-[10px] text-slate-400">PACKET GOVERNANCE</div>
+                    <div className="text-base font-bold text-amber-300 mt-0.5">3 / 5 Packets Live</div>
+                    <div className="text-[10px] text-slate-400">Grows in packets only on Ray&apos;s go</div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+                  {(['North America', 'Europe', 'Asia-Pacific'] as const).map((reg) => {
+                    const count = CATALOG_VEHICLES_42.filter((v) => v.region === reg).length;
+                    return (
+                      <div key={reg} className="p-3 border border-[#1f2d3f] bg-[#0e151f] rounded-sm flex justify-between">
+                        <span className="text-slate-200 font-semibold">{reg}</span>
+                        <span className="text-sky-300 tabular-nums">{count} vehicles indexed</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {matrixMode === 'Export' && (
+              <div className="p-4 space-y-3">
+                <p className="text-[11px] text-slate-300">
+                  Export shared Auto Matrix library metadata (42 vehicles, {GEARBOX_CONFIGS.length} gearboxes, {AUTO_MATRIX_DATA_PACKS.length} data packets). Future packets grow in packets only on Ray&apos;s go.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="automatrix-export-json"
+                    onClick={() => {
+                      const json = JSON.stringify(
+                        {
+                          governanceRule: "Grows in packets only on Ray's go",
+                          standards: ['ASME Y14.5-2018', 'SAE J429', 'ISO 128-20', 'SAE J1349'],
+                          manufacturers: AUTO_MATRIX_MANUFACTURERS,
+                          vehicles42: CATALOG_VEHICLES_42,
+                          gearboxes: GEARBOX_CONFIGS,
+                          dataPacks: AUTO_MATRIX_DATA_PACKS,
+                        },
+                        null,
+                        2,
+                      );
+                      triggerTextFileDownload('polyforge-auto-matrix.json', json, 'application/json');
+                      setMatrixExportStatus(`Exported polyforge-auto-matrix.json (${json.length} bytes).`);
+                    }}
+                    className="px-3 py-1.5 bg-sky-500 text-slate-950 font-bold rounded-sm hover:bg-sky-400 cursor-pointer"
+                  >
+                    Export Auto Matrix JSON
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="automatrix-export-csv"
+                    onClick={() => {
+                      const csv = [
+                        'Index,Year,Make,Model,Engine,CID,HP,Torque,Transmission,Provenance',
+                        ...CATALOG_VEHICLES_42.map((v) =>
+                          [
+                            v.index,
+                            v.year,
+                            `"${v.make}"`,
+                            `"${v.model.replace(/"/g, '""')}"`,
+                            `"${v.engine.replace(/"/g, '""')}"`,
+                            v.displacementCi,
+                            v.hp,
+                            v.torqueLbFt,
+                            `"${v.transmissionPairing}"`,
+                            v.provenance,
+                          ].join(','),
+                        ),
+                      ].join('\n');
+                      triggerTextFileDownload('polyforge-auto-matrix-catalog.csv', csv, 'text/csv');
+                      setMatrixExportStatus(`Exported polyforge-auto-matrix-catalog.csv (${CATALOG_VEHICLES_42.length} rows).`);
+                    }}
+                    className="px-3 py-1.5 border border-emerald-500/50 bg-emerald-950/20 text-emerald-300 font-semibold rounded-sm hover:bg-emerald-950/35 cursor-pointer"
+                  >
+                    Export 42-Vehicle CSV
+                  </button>
+                </div>
+                {matrixExportStatus && (
+                  <div className="p-2 border border-emerald-500/40 bg-emerald-950/20 text-emerald-300 text-[11px] rounded-sm">
+                    {matrixExportStatus}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </section>
       )}
 

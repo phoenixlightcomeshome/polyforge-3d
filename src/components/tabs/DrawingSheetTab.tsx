@@ -5,6 +5,9 @@ import {
   CAMLESS_HEAD_CALLOUTS,
   ENGINE_3D_PROFILES,
 } from '../../data/sbc350Data';
+import { PolyForgeStudioState } from '../../types/polyforgeStudio';
+import { EvaluatedSolidSpecs } from '../../utils/studioEngine';
+import { FutureDrawWorkspace } from '../shared/FutureDrawWorkspace';
 import { ProjectedCalloutPoint } from '../three/EngineBenchViewport';
 import { RealisticPartViewport } from '../three/RealisticPartViewport';
 import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
@@ -13,14 +16,18 @@ interface DrawingSheetTabProps {
   selectedEngineId?: string;
   onSelectEngine?: (engineId: string) => void;
   onJumpToBenchPart?: (partId: string) => void;
+  studioState?: PolyForgeStudioState;
+  solidSpecs?: EvaluatedSolidSpecs;
 }
 
-type DrawingSheetChoice = 'gasket' | 'camless-unit';
+type DrawingSheetChoice = 'gasket' | 'camless-unit' | 'future-draw';
 
 export function DrawingSheetTab({
   selectedEngineId = 'SBC 350',
   onSelectEngine,
   onJumpToBenchPart,
+  studioState,
+  solidSpecs,
 }: DrawingSheetTabProps) {
   const [sheetChoice, setSheetChoice] = useState<DrawingSheetChoice>('gasket');
   const [showCallouts, setShowCallouts] = useState<boolean>(true);
@@ -72,14 +79,30 @@ export function DrawingSheetTab({
           >
             MANIFOLD AND HEAD UNIT - SBC 350 CAMLESS
           </button>
+          <button
+            type="button"
+            data-testid="sheet-tab-future-draw"
+            onClick={() => setSheetChoice('future-draw')}
+            className={`px-2.5 py-1 rounded-sm border transition-colors cursor-pointer ${
+              sheetChoice === 'future-draw'
+                ? 'bg-emerald-400 text-slate-950 border-emerald-300 font-semibold'
+                : 'bg-[#0b1017] border-[#253346] text-slate-300 hover:border-emerald-400/60'
+            }`}
+          >
+            FUTURE DRAW (A4–A0)
+          </button>
 
-          <span className="text-slate-400 ml-1">SCALE 1:2</span>
-          <span className="font-semibold text-amber-400 border border-amber-500/50 bg-amber-950/30 px-2 py-0.5">
-            NOT TO SCALE
-          </span>
-          <span className="text-[10px] text-amber-300 border border-amber-500/40 bg-amber-950/20 px-1.5 py-0.5">
-            {sheetChoice === 'gasket' ? 'CONCEPT' : 'SOURCED / DERIVED'}
-          </span>
+          {sheetChoice !== 'future-draw' && (
+            <>
+              <span className="text-slate-400 ml-1">SCALE 1:2</span>
+              <span className="font-semibold text-amber-400 border border-amber-500/50 bg-amber-950/30 px-2 py-0.5">
+                NOT TO SCALE
+              </span>
+              <span className="text-[10px] text-amber-300 border border-amber-500/40 bg-amber-950/20 px-1.5 py-0.5">
+                {sheetChoice === 'gasket' ? 'CONCEPT' : 'SOURCED / DERIVED'}
+              </span>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -607,6 +630,17 @@ export function DrawingSheetTab({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* SHEET 3: FUTURE DRAW STUDIO (A4-A0) */}
+      {sheetChoice === 'future-draw' && (
+        <div className="p-4 cad-grid-bg">
+          <FutureDrawWorkspace
+            selectedEngineId={selectedEngineId}
+            studioState={studioState}
+            solidSpecs={solidSpecs}
+          />
         </div>
       )}
     </div>

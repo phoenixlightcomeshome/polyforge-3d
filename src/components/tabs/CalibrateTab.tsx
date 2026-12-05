@@ -161,7 +161,9 @@ export function CalibrateTab() {
                 </div>
                 <div className="flex items-center justify-between mt-1 font-mono text-[11px] text-slate-400 tabular-nums">
                   <span>{t.pixelSpan} px span</span>
-                  <span>SOURCED · {(t.pixelSpan! * scaleInPerPx).toFixed(2)}&quot; verified</span>
+                  <span className="text-emerald-300">
+                    Measured / Sourced · {(t.pixelSpan! * scaleInPerPx).toFixed(2)}&quot; verified
+                  </span>
                 </div>
               </button>
             ))}
@@ -171,9 +173,16 @@ export function CalibrateTab() {
         <section className="border border-[#243244] bg-[#0e151f] rounded-md p-4">
           <div className="flex items-center justify-between border-b border-[#243244] pb-2.5 mb-3">
             <h3 className="font-mono text-xs font-semibold text-amber-300">
-              UNVERIFIED / PENDING DATUMS
+              PHOTO-ESTIMATED / PENDING DATUMS
             </h3>
             <span className="font-mono text-[10px] text-rose-300">NEEDING RAY&apos;S MEASUREMENT</span>
+          </div>
+
+          <div
+            data-testid="calibrate-distortion-warning"
+            className="mb-3 p-2 border border-amber-500/40 bg-amber-950/25 rounded-sm font-mono text-[10px] text-amber-200"
+          >
+            PERSPECTIVE &amp; PARALLAX WARNING: Photo-scaled probes are subject to lens distortion and off-plane angle error — verify every flange/bolt span with physical calipers before machining.
           </div>
 
           <div className="space-y-2.5">
@@ -198,8 +207,9 @@ export function CalibrateTab() {
                     {t.displayValue}
                   </span>
                 </div>
-                <div className="mt-1 font-mono text-[11px] text-slate-400">
-                  {t.label} — {t.flag}
+                <div className="flex items-center justify-between mt-1 font-mono text-[10px] text-slate-400">
+                  <span>{t.flag === 'UNMEASURED' ? 'UNMEASURED' : 'PHOTO-ESTIMATED'}</span>
+                  <span className="text-rose-300">{t.flag}</span>
                 </div>
               </button>
             ))}

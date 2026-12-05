@@ -1,16 +1,32 @@
-import { useState } from 'react';
-import { ArrowLeft, Box, Download, Eye, FileText, Ruler } from 'lucide-react';
-import { DRAWING_ROOM_DETAILS, DRAWINGS_REGISTER } from '../../data/sbc350Data';
+import { useMemo, useState } from 'react';
+import { ArrowLeft, Box, Download, Eye, FileText, Layers, Ruler, ShieldAlert } from 'lucide-react';
+import {
+  DRAWING_ROOM_DETAILS,
+  DRAWINGS_REGISTER,
+  MANIFOLD_FIT_DATA,
+  RAYS_VERIFIED_BASELINE,
+} from '../../data/sbc350Data';
+import {
+  DRAWING_ROOM_CRITICAL_FEATURES,
+  DRAWING_ROOM_MATERIALS_BREAKDOWN,
+} from '../../data/aeroforgeCatalog';
+import { PolyForgeStudioState, ProjectionAngle } from '../../types/polyforgeStudio';
+import { EvaluatedSolidSpecs } from '../../utils/studioEngine';
+import { generateDrawingRoomBlueprintSvg } from '../../utils/engineSimulation';
 import { triggerTextFileDownload } from '../../utils/exportGenerators';
+import { FutureDrawWorkspace, exportSvgStringAsPng } from '../shared/FutureDrawWorkspace';
+import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
 
-type RoomTab = 'View' | 'Measure' | 'Notes' | 'Export';
+type RoomTab = 'View' | 'Measure' | 'Notes' | 'Export' | 'ISO 128 Blueprint' | 'Future Draw';
 
 const ROOM_TABS: Array<{ id: RoomTab; icon: typeof Eye }> = [
   { id: 'View', icon: Eye },
   { id: 'Measure', icon: Ruler },
   { id: 'Notes', icon: FileText },
   { id: 'Export', icon: Download },
+  { id: 'ISO 128 Blueprint', icon: Layers },
+  { id: 'Future Draw', icon: ShieldAlert },
 ];
 
 const SHEET_TO_PBR_MODEL: Record<string, { model: PreviewPartModel; benchPartId: string }> = {
@@ -24,11 +40,16 @@ const SHEET_TO_PBR_MODEL: Record<string, { model: PreviewPartModel; benchPartId:
   'SHT-08': { model: 'blower-manifold', benchPartId: 'intake' },
 };
 
+const ISO_SCALES = ['1:50', '1:20', '1:10', '1:5', '1:2', '1:1'];
+
 interface DrawingRoomViewProps {
   sheetNo: string;
   onSelectSheet: (sheetNo: string) => void;
   onBackToRegister: () => void;
   onJumpToBenchPart?: (partId: string) => void;
+  selectedEngineId?: string;
+  studioState?: PolyForgeStudioState;
+  solidSpecs?: EvaluatedSolidSpecs;
 }
 
 export function DrawingRoomView({
@@ -36,16 +57,82 @@ export function DrawingRoomView({
   onSelectSheet,
   onBackToRegister,
   onJumpToBenchPart,
+  selectedEngineId = 'SBC 350',
+  studioState,
+  solidSpecs,
 }: DrawingRoomViewProps) {
   const [roomTab, setRoomTab] = useState<RoomTab>('View');
   const [showDatums, setShowDatums] = useState(true);
   const [exportNote, setExportNote] = useState<string | null>(null);
+
+  // ISO 128 / ASME Y14.5 Blueprint interactive controls & 9 toggles
+  const [isoStandard, setIsoStandard] = useState<'ASME Y14.5-2018' | 'ISO 128-20'>('ASME Y14.5-2018');
+  const [isoScale, setIsoScale] = useState<string>('1:5');
+  const [isoProjection, setIsoProjection] = useState<ProjectionAngle>('Third-Angle');
+  const [toggleSheet, setToggleSheet] = useState(true);
+  const [toggleReference, setToggleReference] = useState(true);
+  const [toggleShowroom, setToggleShowroom] = useState(false);
+  const [toggleCadModules, setToggleCadModules] = useState(true);
+  const [toggleTools, setToggleTools] = useState(true);
+  const [toggleDimensions, setToggleDimensions] = useState(true);
+  const [toggleHiddenSpars, setToggleHiddenSpars] = useState(true);
+  const [toggleCenterlines, setToggleCenterlines] = useState(true);
+  const [toggleCadBlueprint, setToggleCadBlueprint] = useState(true);
 
   const sheet =
     DRAWINGS_REGISTER.find((s) => s.sheetNo === sheetNo) ?? DRAWINGS_REGISTER[0];
   const detail =
     DRAWING_ROOM_DETAILS[sheet.sheetNo] ?? DRAWING_ROOM_DETAILS['SHT-01'];
   const pbrMapping = SHEET_TO_PBR_MODEL[sheet.sheetNo] ?? SHEET_TO_PBR_MODEL['SHT-01'];
+
+  const totalBreakdownMass = DRAWING_ROOM_MATERIALS_BREAKDOWN.reduce((s, r) => s + r.massLbs, 0);
+  const cgStationIn = Number(((solidSpecs?.widthIn ?? 19.685) * 0.485 + 12.4).toFixed(2));
+
+  const isoBlueprintSvg = useMemo(
+    () =>
+      generateDrawingRoomBlueprintSvg({
+        title: `${sheet.sheetNo} · ${sheet.title} (${selectedEngineId})`,
+        standard: isoStandard,
+        projection: isoProjection,
+        scale: isoScale,
+        sheetSize: 'A2',
+        showDimensions: toggleDimensions,
+        showHiddenSpars: toggleHiddenSpars,
+        showCenterlines: toggleCenterlines,
+        cadBlueprintStyle: toggleCadBlueprint,
+        massLbs: Number(totalBreakdownMass.toFixed(1)),
+        safetyFactor: 2.34,
+        cgStationIn,
+        deckApexIn: MANIFOLD_FIT_DATA.derivedDeckApexIn,
+        engineLabel: `${selectedEngineId} · 9.025" Deck · 23° Heads`,
+      }),
+    [
+      sheet.sheetNo,
+      sheet.title,
+      selectedEngineId,
+      isoStandard,
+      isoProjection,
+      isoScale,
+      toggleDimensions,
+      toggleHiddenSpars,
+      toggleCenterlines,
+      toggleCadBlueprint,
+      totalBreakdownMass,
+      cgStationIn,
+    ],
+  );
+
+  const handleExportBlueprintSvg = () => {
+    const filename = `${sheet.sheetNo}_${isoStandard.replace(/\s+/g, '_')}.svg`;
+    triggerTextFileDownload(filename, isoBlueprintSvg, 'image/svg+xml');
+    setExportNote(`Exported ISO/ASME Blueprint SVG: ${filename}`);
+  };
+
+  const handleExportBlueprintPng = () => {
+    const filename = `${sheet.sheetNo}_${isoStandard.replace(/\s+/g, '_')}.png`;
+    exportSvgStringAsPng(isoBlueprintSvg, filename);
+    setExportNote(`Rendered PNG raster (${filename}, 1200×720) to downloads.`);
+  };
 
   const handleExportSheetJson = () => {
     const payload = JSON.stringify(
@@ -247,7 +334,7 @@ export function DrawingRoomView({
         <div
           role="tablist"
           aria-label="Drawing Room Tools"
-          className="flex items-center gap-1.5 px-4 py-2 bg-[#0b1017] border-b border-[#1b2736]"
+          className="flex flex-wrap items-center gap-1.5 px-4 py-2 bg-[#0b1017] border-b border-[#1b2736]"
         >
           {ROOM_TABS.map(({ id, icon: Icon }) => {
             const active = roomTab === id;
@@ -431,6 +518,305 @@ export function DrawingRoomView({
             </div>
           )}
         </section>
+      )}
+
+      {roomTab === 'ISO 128 Blueprint' && (
+        <section
+          data-testid="drawing-room-iso-blueprint"
+          className="space-y-4 font-mono text-xs"
+        >
+          {/* Top Standard / Scale / Projection / Export Bar */}
+          <div className="border border-[#243244] bg-[#0e151f] rounded-md p-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                STANDARD
+                <select
+                  aria-label="Blueprint Drawing Standard"
+                  data-testid="iso-standard-select"
+                  value={isoStandard}
+                  onChange={(e) => setIsoStandard(e.target.value as 'ASME Y14.5-2018' | 'ISO 128-20')}
+                  className="px-2 py-1 bg-[#090d12] border border-[#2a3b50] text-sky-300 rounded-sm"
+                >
+                  <option value="ASME Y14.5-2018">ASME Y14.5-2018</option>
+                  <option value="ISO 128-20">ISO 128-20</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                SCALE
+                <select
+                  aria-label="Blueprint Scale"
+                  data-testid="iso-scale-select"
+                  value={isoScale}
+                  onChange={(e) => setIsoScale(e.target.value)}
+                  className="px-2 py-1 bg-[#090d12] border border-[#2a3b50] text-slate-100 rounded-sm"
+                >
+                  {ISO_SCALES.map((sc) => (
+                    <option key={sc} value={sc}>
+                      {sc}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <select
+                aria-label="Blueprint Projection Method"
+                data-testid="iso-projection-select"
+                value={isoProjection}
+                onChange={(e) => setIsoProjection(e.target.value as ProjectionAngle)}
+                className="px-2 py-1 bg-[#090d12] border border-[#2a3b50] text-amber-300 rounded-sm"
+              >
+                <option value="Third-Angle">Third-Angle</option>
+                <option value="First-Angle">First-Angle</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="iso-export-svg"
+                onClick={handleExportBlueprintSvg}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-500 text-slate-950 font-bold rounded-sm hover:bg-sky-400 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Export SVG
+              </button>
+              <button
+                type="button"
+                data-testid="iso-export-png"
+                onClick={handleExportBlueprintPng}
+                className="inline-flex items-center gap-1 px-2.5 py-1 border border-sky-500/50 bg-[#0b1017] text-sky-300 hover:bg-sky-500/15 rounded-sm cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Export PNG
+              </button>
+            </div>
+          </div>
+
+          {/* 9 Interactive Visibility & Layer Toggles */}
+          <div className="border border-[#243244] bg-[#0b1017] rounded-md px-3 py-2 flex flex-wrap items-center gap-2">
+            <span className="text-[10px] text-slate-400 mr-1">DRAWING LAYERS &amp; PANELS:</span>
+            {[
+              { label: 'Sheet', active: toggleSheet, toggle: () => setToggleSheet((v) => !v) },
+              { label: 'Reference', active: toggleReference, toggle: () => setToggleReference((v) => !v) },
+              { label: 'Showroom', active: toggleShowroom, toggle: () => setToggleShowroom((v) => !v) },
+              { label: 'CAD Modules', active: toggleCadModules, toggle: () => setToggleCadModules((v) => !v) },
+              { label: 'Tools', active: toggleTools, toggle: () => setToggleTools((v) => !v) },
+              { label: 'Dimensions', active: toggleDimensions, toggle: () => setToggleDimensions((v) => !v) },
+              { label: 'Hidden Spars', active: toggleHiddenSpars, toggle: () => setToggleHiddenSpars((v) => !v) },
+              { label: 'Centerlines', active: toggleCenterlines, toggle: () => setToggleCenterlines((v) => !v) },
+              { label: 'CAD Blueprint', active: toggleCadBlueprint, toggle: () => setToggleCadBlueprint((v) => !v) },
+            ].map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                data-testid={`iso-toggle-${item.label.toLowerCase().replace(/\s+/g, '-')}`}
+                aria-pressed={item.active}
+                onClick={item.toggle}
+                className={`px-2 py-1 text-[11px] border rounded-sm cursor-pointer transition-colors ${
+                  item.active
+                    ? 'bg-sky-500/20 border-sky-400 text-sky-200 font-semibold'
+                    : 'bg-[#101721] border-[#243244] text-slate-400'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {exportNote && (
+            <div className="border border-emerald-500/40 bg-emerald-950/20 px-3 py-2 rounded-sm text-emerald-300">
+              {exportNote}
+            </div>
+          )}
+
+          {/* Optional Tools Inspection Strip */}
+          {toggleTools && (
+            <div className="border border-amber-500/40 bg-amber-950/15 rounded-md px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-amber-200">
+                SHOP GATE &amp; INSPECTION TOOLS: Release-for-Shop &amp; CAM NC remain LOCKED until physical bore/port caliper measurements are logged.
+              </span>
+              {onJumpToBenchPart && (
+                <button
+                  type="button"
+                  onClick={() => onJumpToBenchPart(pbrMapping.benchPartId)}
+                  className="px-2.5 py-1 bg-amber-400 text-slate-950 font-bold rounded-sm hover:bg-amber-300 cursor-pointer"
+                >
+                  Open 3D Measurement Bench
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Orthographic Sheet + Side Reference / Showroom / CAD Modules Panels */}
+          <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-4">
+            {toggleSheet ? (
+              <div className="min-w-0 border border-[#243244] bg-[#061224] rounded-md p-2.5">
+                <div className="flex flex-wrap items-center justify-between text-[10px] text-slate-300 mb-2">
+                  <span className="text-sky-300 font-semibold">
+                    3-VIEW ORTHOGRAPHIC PROJECTION · {isoStandard} · {isoProjection} · SCALE {isoScale}
+                  </span>
+                  <span className="text-emerald-300">
+                    DERIVED APEX: {MANIFOLD_FIT_DATA.derivedDeckApexIn}&quot; · CG STA {cgStationIn}&quot;
+                  </span>
+                </div>
+                <div
+                  data-testid="iso-blueprint-svg-container"
+                  className="w-full overflow-hidden border border-[#1f3450] rounded-xs"
+                  dangerouslySetInnerHTML={{ __html: isoBlueprintSvg }}
+                />
+              </div>
+            ) : (
+              <div className="min-w-0 border border-dashed border-[#243244] bg-[#0b1017] rounded-md p-6 text-center text-slate-400">
+                Sheet layer toggled off — enable &quot;Sheet&quot; above to view the 3-view orthographic blueprint.
+              </div>
+            )}
+
+            <div className="min-w-0 space-y-3">
+              {toggleReference && (
+                <div className="border border-[#243244] bg-[#0b1017] rounded-md p-3 space-y-1.5">
+                  <div className="text-sky-300 font-semibold">RAY&apos;S VERIFIED REFERENCE BASELINE</div>
+                  <div className="text-[11px] text-slate-300 tabular-nums space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">SBC 350 Bore × Stroke</span>
+                      <span>{RAYS_VERIFIED_BASELINE.boreIn.toFixed(3)}&quot; × {RAYS_VERIFIED_BASELINE.strokeIn.toFixed(3)}&quot;</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Deck / Quench</span>
+                      <span>{RAYS_VERIFIED_BASELINE.deckHeightIn.toFixed(3)}&quot; / {RAYS_VERIFIED_BASELINE.quenchIn.toFixed(3)}&quot;</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Verified Carb Output</span>
+                      <span className="text-emerald-300">{RAYS_VERIFIED_BASELINE.carbHp} HP / {RAYS_VERIFIED_BASELINE.carbTq} TQ</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">MPFI Provisional</span>
+                      <span className="text-amber-300">{RAYS_VERIFIED_BASELINE.mpfiHp} HP / {RAYS_VERIFIED_BASELINE.mpfiTq} TQ</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Derived Deck Apex</span>
+                      <span className="text-sky-300">{MANIFOLD_FIT_DATA.derivedDeckApexIn}&quot;</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {toggleCadModules && (
+                <div className="border border-[#243244] bg-[#0b1017] rounded-md p-3 space-y-1.5">
+                  <div className="text-amber-300 font-semibold">CAD MODULES &amp; KINEMATIC LOCKS</div>
+                  <div className="text-[11px] text-slate-300 space-y-1">
+                    <div>Cam Rule: <strong className="text-emerald-300">cam = crank × 0.5</strong> (Locked)</div>
+                    <div>Firing Order: <strong className="text-slate-100">1-8-4-3-6-5-7-2</strong></div>
+                    <div>Manifold Ref: <strong className="text-amber-300">Weiand #7136 (Δ 0.0508&quot;)</strong></div>
+                    <div>Valve Order: <strong className="text-slate-100">E-I-I-E-E-I-I-E (23° / 500mm)</strong></div>
+                  </div>
+                </div>
+              )}
+
+              {toggleShowroom && (
+                <div className="border border-[#243244] bg-[#0b1017] rounded-md p-3 space-y-2">
+                  <div className="text-sky-300 font-semibold">3D SHOWROOM PBR VIEW</div>
+                  <RealisticEngineViewport engineId={selectedEngineId} heightClass="h-[175px]" />
+                  <RealisticPartViewport model={pbrMapping.model} heightClass="h-[130px]" />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Materials Breakdown Table */}
+          <div className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#243244] bg-[#101721] flex flex-wrap justify-between">
+              <span className="text-sky-300 font-semibold">MATERIALS BREAKDOWN ({selectedEngineId})</span>
+              <span className="text-slate-300 tabular-nums">SUBASSEMBLY MASS: {totalBreakdownMass.toFixed(1)} lbs</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#243244] bg-[#111925] text-[10px] text-slate-400">
+                    <th className="py-2 px-3">SUBSYSTEM</th>
+                    <th className="py-2 px-3">ALLOY / SPEC</th>
+                    <th className="py-2 px-3 text-right">MASS (LBS)</th>
+                    <th className="py-2 px-3 text-right">SHARE</th>
+                    <th className="py-2 px-3 text-right">YIELD (KSI)</th>
+                    <th className="py-2 px-3 text-right">MAX TEMP</th>
+                    <th className="py-2 px-3">PROVENANCE</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1b2736] text-[11px] tabular-nums">
+                  {DRAWING_ROOM_MATERIALS_BREAKDOWN.map((row) => (
+                    <tr key={row.subsystem} className="hover:bg-[#101823]">
+                      <td className="py-2 px-3 text-slate-100 font-semibold">{row.subsystem}</td>
+                      <td className="py-2 px-3 text-sky-300">{row.alloy}</td>
+                      <td className="py-2 px-3 text-right text-slate-200">{row.massLbs.toFixed(1)}</td>
+                      <td className="py-2 px-3 text-right text-slate-400">{row.pctMass.toFixed(1)}%</td>
+                      <td className="py-2 px-3 text-right text-slate-200">{row.yieldKsi}</td>
+                      <td className="py-2 px-3 text-right text-amber-300">{row.maxTempF}°F</td>
+                      <td className="py-2 px-3 text-emerald-300">{row.provenance}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Critical-Feature Dimensions & Bilateral Tolerances Table */}
+          <div className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-[#243244] bg-[#101721] flex flex-wrap justify-between">
+              <span className="text-amber-300 font-semibold">
+                CRITICAL-FEATURE DIMENSIONS &amp; GD&amp;T TOLERANCE TABLE
+              </span>
+              <span className="text-rose-300">NEEDING RAY&apos;S MEASUREMENT FLAGS ACTIVE</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#243244] bg-[#111925] text-[10px] text-slate-400">
+                    <th className="py-2 px-3">FEATURE</th>
+                    <th className="py-2 px-3">DATUM</th>
+                    <th className="py-2 px-3">NOMINAL</th>
+                    <th className="py-2 px-3">BILATERAL LIMITS</th>
+                    <th className="py-2 px-3">GD&amp;T CALLOUT</th>
+                    <th className="py-2 px-3">FINISH</th>
+                    <th className="py-2 px-3">INSPECTION METHOD</th>
+                    <th className="py-2 px-3">PROVENANCE</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1b2736] text-[11px] tabular-nums">
+                  {DRAWING_ROOM_CRITICAL_FEATURES.map((row) => (
+                    <tr key={row.id} className="hover:bg-[#101823]">
+                      <td className="py-2 px-3 text-slate-100 font-semibold">{row.feature}</td>
+                      <td className="py-2 px-3 text-slate-400">{row.datumRef}</td>
+                      <td className="py-2 px-3 text-sky-300">{row.nominal}</td>
+                      <td className="py-2 px-3 text-amber-300">{row.bilateralLimits}</td>
+                      <td className="py-2 px-3 text-slate-200">{row.gdtSymbol}</td>
+                      <td className="py-2 px-3 text-slate-300">{row.surfaceFinish}</td>
+                      <td className="py-2 px-3 font-sans text-slate-300">{row.inspectionStd}</td>
+                      <td className="py-2 px-3">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[10px] border rounded-xs whitespace-nowrap ${
+                            row.provenance === "NEEDING RAY'S MEASUREMENT"
+                              ? 'border-rose-500/50 bg-rose-950/30 text-rose-300 font-semibold'
+                              : row.provenance === 'DERIVED'
+                                ? 'border-sky-500/40 bg-sky-950/20 text-sky-300'
+                                : 'border-emerald-500/40 bg-emerald-950/20 text-emerald-300'
+                          }`}
+                        >
+                          {row.provenance}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {roomTab === 'Future Draw' && (
+        <FutureDrawWorkspace
+          selectedEngineId={selectedEngineId}
+          studioState={studioState}
+          solidSpecs={solidSpecs}
+        />
       )}
     </div>
   );

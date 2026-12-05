@@ -15,24 +15,27 @@ export type PreviewPartModel =
   | 'blower-manifold'
   | 'camless-head'
   | 'orange-block'
-  | 'header-flange';
+  | 'header-flange'
+  | 'gearbox-unit';
 
 interface RealisticPartViewportProps {
   model: PreviewPartModel;
+  variantId?: string;
   title?: string;
   heightClass?: string;
 }
 
 export function RealisticPartViewport({
   model,
+  variantId,
   heightClass = 'h-[240px]',
 }: RealisticPartViewportProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const rebuildRef = useRef<((kind: PreviewPartModel) => void) | null>(null);
+  const rebuildRef = useRef<((kind: PreviewPartModel, variant?: string) => void) | null>(null);
 
   useEffect(() => {
-    rebuildRef.current?.(model);
-  }, [model]);
+    rebuildRef.current?.(model, variantId);
+  }, [model, variantId]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -177,7 +180,7 @@ export function RealisticPartViewport({
       return m;
     }
 
-    function buildModel(kind: PreviewPartModel) {
+    function buildModel(kind: PreviewPartModel, variant?: string) {
       clearPart();
       if (kind === 'gasket-mls') {
         const steelMat = createPbrMaterial('stainlessHeader', bundle);
@@ -244,6 +247,50 @@ export function RealisticPartViewport({
         addMesh(new THREE.BoxGeometry(0.55, 0.55, 1.75), orange, [0.5, 0.65, 0], [0, 0, -Math.PI / 4]);
         addMesh(new THREE.BoxGeometry(0.95, 0.65, 0.12), polAl, [0, 0.45, 0.94]);
         addMesh(new THREE.CylinderGeometry(0.18, 0.18, 0.1, 24), steel, [0, 0.35, 1.04], [Math.PI / 2, 0, 0]);
+      } else if (kind === 'gearbox-unit') {
+        const key = (variant ?? 'TH350').toLowerCase();
+        const is9310 = key.includes('9310');
+        const isZf = key.includes('zf');
+        const isDct = key.includes('dual');
+        const isTh400 = key.includes('th400');
+        const mainMat = createPbrMaterial(
+          isZf ? 'castIron' : is9310 ? 'blackAnodized' : isTh400 ? 'polishedAluminum' : 'brushedAluminum',
+          bundle,
+        );
+        const accentMat = createPbrMaterial(
+          isTh400 ? 'warmBrass' : isDct ? 'blueAnodizedCap' : is9310 ? 'blueAnodizedCap' : 'machinedSteel',
+          bundle,
+        );
+        const steelMat = createPbrMaterial('machinedSteel', bundle);
+        const lengthScale = isZf || isDct ? 1.15 : isTh400 ? 1.05 : 1.0;
+
+        // Chevy 6-bolt flared bellhousing + input shaft pilot
+        addMesh(new THREE.CylinderGeometry(0.32, 0.48, 0.48, 24), mainMat, [-0.72 * lengthScale, 0.52, 0], [0, 0, Math.PI / 2]);
+        addMesh(new THREE.CylinderGeometry(0.065, 0.065, 0.34, 16), steelMat, [-1.05 * lengthScale, 0.52, 0], [0, 0, Math.PI / 2]);
+        for (let b = 0; b < 6; b++) {
+          const ang = (b / 6) * Math.PI * 2;
+          addMesh(
+            new THREE.CylinderGeometry(0.025, 0.025, 0.08, 10),
+            accentMat,
+            [-0.92 * lengthScale, 0.52 + Math.cos(ang) * 0.42, Math.sin(ang) * 0.42],
+            [0, 0, Math.PI / 2],
+          );
+        }
+
+        // Stepped main gearcase + cooling ribs
+        addMesh(new THREE.BoxGeometry(0.86 * lengthScale, 0.56, 0.58), mainMat, [-0.08, 0.52, 0]);
+        addMesh(new THREE.BoxGeometry(0.72 * lengthScale, 0.10, 0.62), accentMat, [-0.08, 0.22, 0]); // Bottom pan / sump
+        for (let r = -3; r <= 3; r++) {
+          addMesh(new THREE.BoxGeometry(0.04, 0.58, 0.62), accentMat, [-0.08 + r * 0.11, 0.52, 0]);
+        }
+
+        // Top shift tower / sequential drum / selector turret
+        addMesh(new THREE.BoxGeometry(0.38, 0.14, 0.26), accentMat, [0.18, 0.86, 0]);
+        addMesh(new THREE.CylinderGeometry(0.04, 0.04, 0.24, 14), steelMat, [0.22, 1.02, 0], [0, 0, -0.2]);
+
+        // Rear extension tailshaft housing + 31-spline output yoke
+        addMesh(new THREE.CylinderGeometry(0.24, 0.14, 0.58 * lengthScale, 20), mainMat, [0.58 * lengthScale, 0.52, 0], [0, 0, -Math.PI / 2]);
+        addMesh(new THREE.CylinderGeometry(0.08, 0.08, 0.28, 18), steelMat, [0.96 * lengthScale, 0.52, 0], [0, 0, Math.PI / 2]);
       } else {
         const ss = createPbrMaterial('stainlessHeader', bundle);
         addMesh(new THREE.BoxGeometry(1.85, 0.12, 0.42), ss, [0, 0.25, 0]);
@@ -255,7 +302,7 @@ export function RealisticPartViewport({
     }
 
     rebuildRef.current = buildModel;
-    buildModel(model);
+    buildModel(model, variantId);
 
     controls.addEventListener('change', requestRender);
     const resizeObs = new ResizeObserver(() => {

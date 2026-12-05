@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { AlertTriangle, Download } from 'lucide-react';
 import { MFG_MATRIX_PARTS } from '../../data/sbc350Data';
+import { generatePartsBomCsv, triggerTextFileDownload } from '../../utils/exportGenerators';
 import { PreviewPartModel, RealisticPartViewport } from '../three/RealisticPartViewport';
 
 const MFG_MODEL_MAP: Record<string, PreviewPartModel> = {
@@ -10,8 +12,29 @@ const MFG_MODEL_MAP: Record<string, PreviewPartModel> = {
 
 export function MfgMatrixTab() {
   const [selectedMfgId, setSelectedMfgId] = useState<string>('mfg-1');
+  const [confirmGateOpen, setConfirmGateOpen] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const totalCost = MFG_MATRIX_PARTS.reduce((sum, part) => sum + part.unitCost, 0);
   const selectedPart = MFG_MATRIX_PARTS.find((p) => p.id === selectedMfgId) ?? MFG_MATRIX_PARTS[0];
+
+  const handleExportMfgPacket = () => {
+    const csv = generatePartsBomCsv(
+      MFG_MATRIX_PARTS.map((p) => ({
+        partNumber: p.partNumber,
+        name: p.partName,
+        material: p.material,
+        qty: 1,
+        massLbs: 15,
+        threadPitch: p.process,
+        torqueFtLb: p.unitCost,
+        clearanceSpec: `${p.leadTime} · ${p.vendorClass}`,
+        provenance: p.partNumber.startsWith('QF-') ? "CONCEPT / NEEDING RAY'S MEASUREMENT" : 'CONCEPT',
+      })),
+    );
+    triggerTextFileDownload('sbc350-mfg-routing-packet.csv', csv, 'text/csv');
+    setConfirmGateOpen(false);
+    setExportNotice('Exported Mfg Routing Packet (.csv) with CONCEPT / unmeasured warnings attached.');
+  };
 
   return (
     <div className="space-y-4">
@@ -48,14 +71,59 @@ export function MfgMatrixTab() {
         </div>
       </div>
 
+      {/* Pre-Export Warning Gate Banner */}
+      {confirmGateOpen && (
+        <div
+          data-testid="mfg-export-warning-gate"
+          className="border border-rose-500/60 bg-rose-950/35 rounded-md p-3.5 font-mono text-xs flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-0.5">
+            <div className="text-rose-200 font-semibold flex items-center gap-1.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              PRE-EXPORT UNMEASURED &amp; CONCEPT GATE
+            </div>
+            <div className="text-[11px] text-rose-100/90">
+              QF-* placeholders, head-gasket bolt patterns, and Weiand #7136 port spacing are CONCEPT / NEEDING RAY&apos;S MEASUREMENT — do not send for production tooling without caliper sign-off.
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="mfg-confirm-export-btn"
+              onClick={handleExportMfgPacket}
+              className="px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-sm cursor-pointer"
+            >
+              Acknowledge &amp; Download CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmGateOpen(false)}
+              className="px-3 py-1.5 border border-[#2a3b50] text-slate-300 rounded-sm cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-4">
         {/* MFG Matrix Table */}
         <section className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[#243244] bg-[#101721]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#243244] bg-[#101721]">
             <h2 className="font-mono text-xs font-semibold tracking-wider text-slate-100">
               MANUFACTURING ROUTING MATRIX
             </h2>
-            <span className="font-mono text-xs text-sky-300">PROCESS MIX 2 · CONCEPT</span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs text-sky-300">PROCESS MIX 2 · CONCEPT</span>
+              <button
+                type="button"
+                data-testid="mfg-export-packet-btn"
+                onClick={() => setConfirmGateOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 font-mono text-[11px] bg-sky-500/15 border border-sky-500/50 text-sky-300 hover:bg-sky-500/25 rounded-sm cursor-pointer"
+              >
+                <Download className="w-3 h-3" /> Export Routing CSV
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -65,7 +133,7 @@ export function MfgMatrixTab() {
                   <th className="py-3 px-4 font-semibold">PART NO.</th>
                   <th className="py-3 px-4 font-semibold">ROUTED PART</th>
                   <th className="py-3 px-4 font-semibold">PROCESS</th>
-                  <th className="py-3 px-4 font-semibold">MATERIAL</th>
+                  <th className="py-3 px-4 font-semibold">PROVENANCE</th>
                   <th className="py-3 px-4 font-semibold">LEAD TIME</th>
                   <th className="py-3 px-4 font-semibold text-right">UNIT COST</th>
                 </tr>
@@ -90,11 +158,15 @@ export function MfgMatrixTab() {
                       <td className="py-3.5 px-4 font-semibold text-slate-100">
                         {part.partName}
                         <div className="font-mono text-[10px] font-normal text-slate-400">
-                          {part.vendorClass}
+                          {part.material} · {part.vendorClass}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-slate-200">{part.process}</td>
-                      <td className="py-3.5 px-4 text-slate-300">{part.material}</td>
+                      <td className="py-3.5 px-4 font-mono text-[10px]">
+                        <span className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-950/30 text-amber-300 rounded-sm whitespace-nowrap">
+                          {part.partNumber.startsWith('QF-') ? "CONCEPT / NEEDS MEASURE" : 'CONCEPT ESTIMATE'}
+                        </span>
+                      </td>
                       <td className="py-3.5 px-4 font-mono text-amber-300 tabular-nums whitespace-nowrap">
                         {part.leadTime}
                       </td>
@@ -118,6 +190,11 @@ export function MfgMatrixTab() {
               </tfoot>
             </table>
           </div>
+          {exportNotice && (
+            <div className="px-4 py-2 border-t border-[#1c2838] font-mono text-[11px] text-emerald-300">
+              {exportNotice}
+            </div>
+          )}
         </section>
 
         {/* Realistic PBR Preview of Selected Manufacturing Part */}

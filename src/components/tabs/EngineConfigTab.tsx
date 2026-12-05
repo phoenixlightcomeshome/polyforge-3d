@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ACTIVE_ENGINE_BASELINE,
   AEROFORGE_ENGINES_12,
@@ -5,11 +6,40 @@ import {
   MODIFY_UPGRADES,
   RAYS_VERIFIED_BASELINE,
 } from '../../data/sbc350Data';
+import {
+  DYNO_MODEL_ASSUMPTIONS,
+  generateModeledDynoCurve,
+} from '../../utils/engineSimulation';
 import { RealisticEngineViewport } from '../three/RealisticEngineViewport';
+
+import {
+  GEARBOX_CONFIGS,
+  POWERTRAIN_PRESETS,
+  PowertrainLayoutType,
+} from '../../data/aeroforgeCatalog';
+import { calculatePowertrainDisplacement } from '../../utils/engineSimulation';
 
 interface EngineConfigTabProps {
   selectedEngineId?: string;
   onSelectEngine?: (engineId: string) => void;
+  powertrainConfig?: {
+    layout: PowertrainLayoutType;
+    boreIn: number;
+    strokeIn: number;
+    bankAngleDeg: number;
+    firingOrder: string;
+  };
+  onChangePowertrainConfig?: (next: {
+    layout: PowertrainLayoutType;
+    boreIn: number;
+    strokeIn: number;
+    bankAngleDeg: number;
+    firingOrder: string;
+  }) => void;
+  loadedGearboxId?: string;
+  onLoadEngineIn3d?: (engineId: string) => void;
+  onLoadGearboxIn3d?: (gearboxId: string) => void;
+  liveEngineSync?: { running: boolean; rpm: number; crankAngleDeg: number };
   appliedUpgradeIds: string[];
   appliedSpec: {
     totalUpgradeCost: number;
@@ -19,49 +49,174 @@ interface EngineConfigTabProps {
     compressionRatio: number;
     appliedCount: number;
   };
+  onQuickSaveBuild?: () => void;
+  onOpenBuildsCompare?: () => void;
+  savedBuildsCount?: number;
 }
 
 export function EngineConfigTab({
   selectedEngineId = 'SBC 350',
   onSelectEngine,
+  powertrainConfig,
+  onChangePowertrainConfig,
+  loadedGearboxId = 'TH350',
+  onLoadEngineIn3d,
+  onLoadGearboxIn3d,
+  liveEngineSync,
   appliedUpgradeIds,
   appliedSpec,
+  onQuickSaveBuild,
+  onOpenBuildsCompare,
+  savedBuildsCount = 0,
 }: EngineConfigTabProps) {
+  const [dynoBaseline, setDynoBaseline] = useState<'rev-b' | 'ray-carb' | 'ray-mpfi'>('rev-b');
   const activeUpgrades = MODIFY_UPGRADES.filter((u) => appliedUpgradeIds.includes(u.id));
   const activeCatalogEngine =
     AEROFORGE_ENGINES_12.find((e) => e.id === selectedEngineId) ?? AEROFORGE_ENGINES_12[0];
   const activeProfile = ENGINE_3D_PROFILES[selectedEngineId] ?? ENGINE_3D_PROFILES['SBC 350'];
+  const activeLayout = powertrainConfig?.layout ?? 'V8';
+  const activePreset = POWERTRAIN_PRESETS[activeLayout];
+  const activePowertrainCid =
+    activeLayout === 'V8' &&
+    Math.abs((powertrainConfig?.boreIn ?? 4.0) - 4.0) < 0.001 &&
+    Math.abs((powertrainConfig?.strokeIn ?? 3.48) - 3.48) < 0.001
+      ? RAYS_VERIFIED_BASELINE.displacementCid
+      : calculatePowertrainDisplacement(
+          powertrainConfig?.boreIn ?? activePreset.defaultBoreIn,
+          powertrainConfig?.strokeIn ?? activePreset.defaultStrokeIn,
+          activePreset.cylinders,
+        );
 
-  const rpmPoints = [1500, 2200, 3000, 3700, 4500, 5200, 5500, 6200];
-  const baseTqShape = [0.76, 0.86, 0.95, 1.0, 0.94, 0.85, 0.805, 0.69];
-
-  const baseCoords = rpmPoints.map((rpm, i) => {
-    const tq = 325.4 * baseTqShape[i];
-    const hp = (tq * rpm) / 5252;
-    return { rpm, tq, hp };
+  const revBaseCurve = generateModeledDynoCurve({
+    baselineId: 'rev-b',
+    peakHpOverride: 275,
+    peakTorqueOverride: 325.4,
+    redlineRpm: 6200,
   });
 
-  const modScaleHp = appliedSpec.horsepower / 275;
+  const activeModeledCurve = generateModeledDynoCurve({
+    baselineId: dynoBaseline,
+    peakHpOverride: dynoBaseline === 'rev-b' ? appliedSpec.horsepower : undefined,
+    peakTorqueOverride: dynoBaseline === 'rev-b' ? appliedSpec.torqueLbFt : undefined,
+    redlineRpm: dynoBaseline === 'rev-b' ? appliedSpec.redlineRpm : 6200,
+  });
 
+  const maxYAxis = Math.max(500, activeModeledCurve.peakHp + 60, activeModeledCurve.peakTorqueLbFt + 60);
   const toX = (rpm: number) => 56 + ((rpm - 1500) / (6200 - 1500)) * 500;
-  const toY = (val: number) => 210 - (val / 500) * 170;
+  const toY = (val: number) => 210 - (val / maxYAxis) * 170;
 
-  const baseHpPath = baseCoords
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.hp).toFixed(1)}`)
+  const baseHpPath = revBaseCurve.points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.horsepower).toFixed(1)}`)
     .join(' ');
-  const baseTqPath = baseCoords
-    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.tq).toFixed(1)}`)
+  const baseTqPath = revBaseCurve.points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.torqueLbFt).toFixed(1)}`)
     .join(' ');
 
-  const modHpPath = baseCoords
-    .map(
-      (p, i) =>
-        `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.hp * modScaleHp).toFixed(1)}`,
-    )
+  const activeHpPath = activeModeledCurve.points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.horsepower).toFixed(1)}`)
+    .join(' ');
+  const activeTqPath = activeModeledCurve.points
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.rpm).toFixed(1)} ${toY(p.torqueLbFt).toFixed(1)}`)
     .join(' ');
 
   return (
     <div className="space-y-4">
+      {(onQuickSaveBuild || onOpenBuildsCompare) && (
+        <div
+          data-testid="config-builds-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border border-[#243244] bg-[#0b1017] rounded-md px-4 py-2 font-mono text-[11px]"
+        >
+          <span className="text-slate-300">
+            LOCAL BUILD SNAPSHOTS &amp; A/B COMPARE (JSON):{' '}
+            <strong className="text-sky-300">{savedBuildsCount} saved</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            {onQuickSaveBuild && (
+              <button
+                type="button"
+                onClick={onQuickSaveBuild}
+                className="px-2.5 py-1 bg-[#141e2b] hover:border-sky-400 border border-[#28374b] text-sky-200 rounded-sm cursor-pointer"
+              >
+                Save Snapshot
+              </button>
+            )}
+            {onOpenBuildsCompare && (
+              <button
+                type="button"
+                onClick={onOpenBuildsCompare}
+                className="px-2.5 py-1 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400 text-sky-200 font-semibold rounded-sm cursor-pointer"
+              >
+                A/B Compare &amp; JSON Import/Export
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {/* Shared Powertrain Layout + Gearbox + Live 3D Bench Telemetry Sync */}
+      <div
+        data-testid="engine-config-powertrain-sync"
+        className="flex flex-wrap items-center justify-between gap-2 border border-[#243244] bg-[#0b1017] rounded-md px-4 py-2.5 font-mono text-[11px]"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-amber-300 font-semibold">POWERTRAIN SYNC:</span>
+          {(['V6', 'V8', 'V10', 'V12'] as PowertrainLayoutType[]).map((lay) => (
+            <button
+              key={lay}
+              type="button"
+              onClick={() => {
+                const p = POWERTRAIN_PRESETS[lay];
+                onChangePowertrainConfig?.({
+                  layout: lay,
+                  boreIn: p.defaultBoreIn,
+                  strokeIn: p.defaultStrokeIn,
+                  bankAngleDeg: p.defaultBankAngleDeg,
+                  firingOrder: p.defaultFiringOrder,
+                });
+              }}
+              className={`px-2 py-0.5 border rounded-sm cursor-pointer ${
+                activeLayout === lay
+                  ? 'bg-sky-500 text-slate-950 border-sky-400 font-bold'
+                  : 'bg-[#0e151f] border-[#263549] text-slate-300'
+              }`}
+            >
+              {lay}
+            </button>
+          ))}
+          <span className="text-emerald-300 tabular-nums font-semibold">
+            {activePowertrainCid} CID · {powertrainConfig?.bankAngleDeg ?? 90}° ·{' '}
+            {powertrainConfig?.firingOrder ?? '1-8-4-3-6-5-7-2'}
+          </span>
+          <span className="text-slate-400 tabular-nums">
+            · BENCH CLOCK: {liveEngineSync?.running ? 'RUNNING' : 'STANDBY'} @{' '}
+            {(liveEngineSync?.rpm ?? 2000).toLocaleString()} RPM
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Pair gearbox with engine configuration"
+            value={loadedGearboxId}
+            onChange={(e) => onLoadGearboxIn3d?.(e.target.value)}
+            className="px-2 py-1 bg-[#090d12] border border-[#2a3b50] text-amber-300 rounded-sm text-[11px]"
+          >
+            {GEARBOX_CONFIGS.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.shortLabel} ({g.speeds}-spd · {g.maxTorqueLbFt} lb-ft)
+              </option>
+            ))}
+          </select>
+          {onLoadEngineIn3d && (
+            <button
+              type="button"
+              onClick={() => onLoadEngineIn3d(selectedEngineId)}
+              className="px-2.5 py-1 bg-sky-500 text-slate-950 font-bold rounded-sm hover:bg-sky-400 cursor-pointer"
+            >
+              Load Engine in 3D
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Live 12-Engine Type Selector + Interactive 3D Studio Preview */}
       <section
         data-testid="engine-config-live-3d"
@@ -210,15 +365,40 @@ export function EngineConfigTab({
         </section>
 
         {/* Right: Dyno Curve Plot */}
-        <section className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden flex flex-col">
-          <div className="flex items-center justify-between px-4 py-3 border-b border-[#243244] bg-[#101721]">
+        <section
+          data-testid="engine-config-dyno-card"
+          className="border border-[#243244] bg-[#0b1017] rounded-md overflow-hidden flex flex-col"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#243244] bg-[#101721]">
             <h3 className="font-mono text-xs font-semibold text-slate-200">
               DYNO TORQUE &amp; POWER ENVELOPE
             </h3>
-            <span className="font-mono text-[10px] text-slate-400">1,500–6,200 RPM</span>
+            <div className="flex items-center gap-1 font-mono text-[10px]">
+              {(
+                [
+                  { id: 'rev-b', label: 'Rev B + Mods' },
+                  { id: 'ray-carb', label: 'Ray Carb (385/414)' },
+                  { id: 'ray-mpfi', label: 'Ray MPFI (408/431)' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`config-dyno-baseline-${opt.id}`}
+                  onClick={() => setDynoBaseline(opt.id)}
+                  className={`px-2 py-0.5 rounded-sm border cursor-pointer ${
+                    dynoBaseline === opt.id
+                      ? 'bg-sky-500/25 border-sky-400 text-sky-200 font-semibold'
+                      : 'bg-[#090d12] border-[#263549] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="p-3 flex-1 flex items-center justify-center">
+          <div className="p-3 flex-1 flex flex-col items-center justify-center">
             <svg viewBox="0 0 600 250" className="w-full h-auto">
               {[100, 200, 300, 400].map((v) => (
                 <g key={v}>
@@ -245,18 +425,27 @@ export function EngineConfigTab({
               <line x1="56" y1="210" x2="560" y2="210" stroke="#334155" strokeWidth="1.5" />
               <line x1="56" y1="30" x2="56" y2="210" stroke="#334155" strokeWidth="1.5" />
 
-              <path d={baseTqPath} fill="none" stroke="#f59e0b" strokeWidth="2.2" />
-              <path d={baseHpPath} fill="none" stroke="#38bdf8" strokeWidth="2.2" />
-
-              {appliedSpec.appliedCount > 0 && (
-                <path
-                  d={modHpPath}
-                  fill="none"
-                  stroke="#10b981"
-                  strokeWidth="2"
-                  strokeDasharray="5 3"
-                />
+              {dynoBaseline === 'rev-b' && appliedSpec.appliedCount > 0 && (
+                <>
+                  <path
+                    d={baseTqPath}
+                    fill="none"
+                    stroke="#64748b"
+                    strokeWidth="1.5"
+                    strokeDasharray="3 3"
+                  />
+                  <path
+                    d={baseHpPath}
+                    fill="none"
+                    stroke="#475569"
+                    strokeWidth="1.5"
+                    strokeDasharray="3 3"
+                  />
+                </>
               )}
+
+              <path d={activeTqPath} fill="none" stroke="#f59e0b" strokeWidth="2.4" />
+              <path d={activeHpPath} fill="none" stroke="#38bdf8" strokeWidth="2.4" />
 
               {[1500, 2500, 3700, 5000, 6200].map((rpm) => (
                 <text
@@ -273,12 +462,34 @@ export function EngineConfigTab({
               ))}
 
               <g fontFamily="IBM Plex Mono, monospace" fontSize="10">
-                <line x1="360" y1="22" x2="380" y2="22" stroke="#f59e0b" strokeWidth="2.2" />
-                <text x="386" y="25" fill="#cbd5e1">TQ (lb-ft)</text>
-                <line x1="465" y1="22" x2="485" y2="22" stroke="#38bdf8" strokeWidth="2.2" />
-                <text x="491" y="25" fill="#cbd5e1">HP</text>
+                <line x1="330" y1="22" x2="350" y2="22" stroke="#f59e0b" strokeWidth="2.4" />
+                <text x="356" y="25" fill="#cbd5e1">
+                  TQ ({activeModeledCurve.peakTorqueLbFt} lb-ft)
+                </text>
+                <line x1="472" y1="22" x2="492" y2="22" stroke="#38bdf8" strokeWidth="2.4" />
+                <text x="498" y="25" fill="#cbd5e1">
+                  HP ({activeModeledCurve.peakHp})
+                </text>
               </g>
             </svg>
+
+            <div
+              data-testid="config-dyno-assumptions"
+              className="mt-2 w-full p-2.5 bg-[#101721] border border-[#243244] rounded-sm font-mono text-[10px] space-y-1 text-slate-300"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sky-300 font-semibold">
+                <span>{activeModeledCurve.anchorLabel}</span>
+                <span className="text-amber-300">
+                  ANCHOR: {activeModeledCurve.anchorProvenance.toUpperCase()} · CURVE:{' '}
+                  {activeModeledCurve.curveProvenance.toUpperCase()}
+                </span>
+              </div>
+              {DYNO_MODEL_ASSUMPTIONS.map((note, idx) => (
+                <p key={idx} className="text-slate-400 leading-snug">
+                  • {note}
+                </p>
+              ))}
+            </div>
           </div>
         </section>
       </div>

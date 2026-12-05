@@ -73,10 +73,15 @@ export function VideoModule({
   const [exportFps, setExportFps] = useState<24 | 30 | 60>(30);
   const [videoQueue, setVideoQueue] = useState<VideoQueueItem[]>([]);
   const [videoNotice, setVideoNotice] = useState('');
+  const [recordingWebm, setRecordingWebm] = useState(false);
   const captureFnRef = useRef<((w: number, h: number) => string | null) | null>(null);
+  const canvasElemRef = useRef<HTMLCanvasElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
 
   const canDo4k = hardwareCheck.detectedTier === 'Recommended' || hardwareCheck.detectedTier === '8K Studio';
   const canDo8k = hardwareCheck.detectedTier === '8K Studio';
+  const supportsMediaRecorder =
+    typeof window !== 'undefined' && typeof MediaRecorder !== 'undefined' && typeof HTMLCanvasElement !== 'undefined';
 
   const trackRows: VideoTrackId[] = useMemo(() => ['Camera', 'Parts', 'Effects'], []);
 
@@ -142,7 +147,60 @@ export function VideoModule({
     ]);
   };
 
+  const handleToggleWebmRecord = () => {
+    if (recordingWebm && recorderRef.current) {
+      recorderRef.current.stop();
+      setRecordingWebm(false);
+      return;
+    }
+    const canvas = canvasElemRef.current;
+    if (!canvas || !supportsMediaRecorder || typeof canvas.captureStream !== 'function') {
+      setVideoNotice('Browser canvas MediaRecorder is unavailable here — use Keyframe Preview PNG below.');
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(exportFps);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const chunks: BlobPart[] = [];
+      const rec = new MediaRecorder(stream, { mimeType });
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const itemId = `vid-${Date.now()}`;
+        setVideoQueue((prev) => [
+          {
+            id: itemId,
+            label: `Live WebM Clip @ ${exportFps}fps`,
+            resolution: '1080p',
+            fps: exportFps,
+            status: 'Completed',
+            progress: 100,
+            estTimeSec: 0,
+            downloadUrl: url,
+          },
+          ...prev,
+        ]);
+        setVideoNotice('Recorded live WebM video clip ready for download.');
+      };
+      recorderRef.current = rec;
+      rec.start();
+      setRecordingWebm(true);
+      setVideoNotice(`Recording live WebM stream at ${exportFps}fps... click Stop Recording when done.`);
+    } catch {
+      setVideoNotice('Unable to start MediaRecorder in this browser environment.');
+    }
+  };
+
   const handleQueueVideoExport = () => {
+    if (exportFormat === 'MP4') {
+      setVideoNotice('MP4 (H.264/HEVC) encoding is NOT YET WORKING in browser-only mode. Use "Record Live WebM" or export Keyframe PNG preview.');
+      return;
+    }
     if (exportRes === '4K' && !canDo4k) {
       setVideoNotice('4K video export needs Recommended tier or better.');
       return;
@@ -158,22 +216,16 @@ export function VideoModule({
     const shotData = captureFnRef.current?.(1280, 720) ?? undefined;
     const newJob: VideoQueueItem = {
       id: jobId,
-      label: `${exportFormat} · ${exportRes} @ ${exportFps}fps (${cameraMovePreset})`,
+      label: `Keyframe Snapshot · ${exportRes} @ ${exportFps}fps (${cameraMovePreset})`,
       resolution: exportRes,
       fps: exportFps,
-      status: 'Encoding',
-      progress: 35,
+      status: 'Completed',
+      progress: 100,
       estTimeSec,
       downloadUrl: shotData,
     };
     setVideoQueue((prev) => [newJob, ...prev]);
-    setVideoNotice(`Queued ${exportFormat} ${exportRes} @ ${exportFps}fps (est. ${estTimeSec}s).`);
-
-    window.setTimeout(() => {
-      setVideoQueue((prev) =>
-        prev.map((q) => (q.id === jobId ? { ...q, status: 'Completed', progress: 100 } : q)),
-      );
-    }, 500);
+    setVideoNotice(`Captured Keyframe Snapshot PNG (${exportRes}). For multi-frame video, use Record Live WebM.`);
   };
 
   const selectedPart = state.parts.find((p) => p.id === state.selectedPartId) ?? state.parts[0];
@@ -237,6 +289,9 @@ export function VideoModule({
               onSelectPart={(id) => onChangeState((prev) => ({ ...prev, selectedPartId: id }))}
               onRegisterCapture={(fn) => {
                 captureFnRef.current = fn;
+              }}
+              onRegisterCanvas={(el) => {
+                canvasElemRef.current = el;
               }}
               heightClass="h-[420px]"
             />
@@ -618,42 +673,68 @@ export function VideoModule({
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={handleQueueVideoExport}
-              className="w-full py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-sm cursor-pointer"
-            >
-              {exportRes === '4K' && !canDo4k
-                ? '4K Video — needs Recommended tier or better'
-                : exportRes === '8K' && !canDo8k
-                  ? '8K Video — needs 8K Studio tier'
-                  : `Queue ${exportFormat} ${exportRes} @ ${exportFps}fps Render`}
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="video-record-webm-btn"
+                onClick={handleToggleWebmRecord}
+                className={`py-1.5 font-bold rounded-sm cursor-pointer ${
+                  recordingWebm
+                    ? 'bg-rose-500 text-slate-950'
+                    : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                }`}
+              >
+                {recordingWebm ? 'Stop WebM Rec' : 'Record Live WebM'}
+              </button>
+              <button
+                type="button"
+                onClick={handleQueueVideoExport}
+                className={`py-1.5 font-bold rounded-sm cursor-pointer ${
+                  exportFormat === 'MP4'
+                    ? 'bg-[#161f2b] border border-amber-500/40 text-amber-300'
+                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                }`}
+              >
+                {exportFormat === 'MP4'
+                  ? 'MP4 (Not Built Yet)'
+                  : exportRes === '4K' && !canDo4k
+                    ? '4K — needs Rec. tier'
+                    : exportRes === '8K' && !canDo8k
+                      ? '8K — needs 8K tier'
+                      : `Capture Keyframe (${exportRes})`}
+              </button>
+            </div>
+            <div className="text-[9px] text-amber-300/90">
+              Live WebM records viewport stream natively; MP4 (H.264/HEVC) muxing is NOT YET WORKING in browser-only build.
+            </div>
 
             {videoNotice && <div className="text-[10px] text-amber-200">{videoNotice}</div>}
 
-            {videoQueue.map((vq) => (
-              <div key={vq.id} className="p-2 bg-[#090d12] border border-[#1d2a3b] rounded-sm space-y-1 text-[10px]">
-                <div className="flex justify-between">
-                  <span className="text-slate-200">{vq.label}</span>
-                  <span className="text-emerald-300">
-                    {vq.status} · est {vq.estTimeSec}s
-                  </span>
+            {videoQueue.map((vq) => {
+              const isWebm = vq.label.startsWith('Live WebM');
+              return (
+                <div key={vq.id} className="p-2 bg-[#090d12] border border-[#1d2a3b] rounded-sm space-y-1 text-[10px]">
+                  <div className="flex justify-between">
+                    <span className="text-slate-200">{vq.label}</span>
+                    <span className="text-emerald-300">
+                      {vq.status}{vq.estTimeSec > 0 ? ` · est ${vq.estTimeSec}s` : ''}
+                    </span>
+                  </div>
+                  <div className="h-1 bg-[#1b2736] rounded-xs overflow-hidden">
+                    <div className="h-full bg-emerald-400" style={{ width: `${vq.progress}%` }} />
+                  </div>
+                  {vq.status === 'Completed' && vq.downloadUrl && (
+                    <a
+                      href={vq.downloadUrl}
+                      download={isWebm ? `polyforge_video_${vq.fps}fps.webm` : `polyforge_video_frame_${vq.resolution}.png`}
+                      className="inline-flex items-center gap-1 text-sky-300 hover:underline"
+                    >
+                      <Download className="w-3 h-3" /> {isWebm ? 'Download WebM Video' : 'Save Keyframe Capture (PNG)'}
+                    </a>
+                  )}
                 </div>
-                <div className="h-1 bg-[#1b2736] rounded-xs overflow-hidden">
-                  <div className="h-full bg-emerald-400" style={{ width: `${vq.progress}%` }} />
-                </div>
-                {vq.status === 'Completed' && vq.downloadUrl && (
-                  <a
-                    href={vq.downloadUrl}
-                    download={`polyforge_video_frame_${vq.resolution}.png`}
-                    className="inline-flex items-center gap-1 text-sky-300 hover:underline"
-                  >
-                    <Download className="w-3 h-3" /> Save Keyframe Capture
-                  </a>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </aside>
       </div>

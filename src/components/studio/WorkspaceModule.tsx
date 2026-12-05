@@ -153,6 +153,7 @@ export function WorkspaceModule({
   const [cutDepthIn, setCutDepthIn] = useState<number>(0.25);
   const [camSimPlaying, setCamSimPlaying] = useState<boolean>(false);
   const [camSimProgress, setCamSimProgress] = useState<number>(1);
+  const [camDimsVerified, setCamDimsVerified] = useState<boolean>(false);
   const [gcodeStatus, setGcodeStatus] = useState<string>('');
   const camCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -1063,6 +1064,28 @@ export function WorkspaceModule({
                   </span>
                 </div>
               </div>
+
+              {/* Assumptions & Uncertainty Disclosure */}
+              <div
+                data-testid="workspace-assumptions-box"
+                className="p-2.5 bg-[#0d141d] border border-amber-500/35 rounded-sm space-y-1 font-mono text-[10px] text-slate-300"
+              >
+                <div className="flex items-center justify-between text-amber-300 font-semibold">
+                  <span>SIMULATION ASSUMPTIONS &amp; UNCERTAINTY</span>
+                  <span className="px-1 py-0.5 bg-amber-950/50 border border-amber-500/40 text-[9px]">
+                    CALCULATED / ILLUSTRATIVE
+                  </span>
+                </div>
+                <p>
+                  • Rigid constraint assumed at <strong className="text-slate-100">{fixtureName}</strong>; zero fastener preload loss or gasket compliance modeled.
+                </p>
+                <p>
+                  • Isotropic linear-elastic alloy properties &amp; lumped coolant/oil loop (192°F ECT / 200°F sump base).
+                </p>
+                <p className="text-slate-400">
+                  • Verify physical clearances, clamp loads &amp; thermal hot spots on test stand before release.
+                </p>
+              </div>
             </>
           )}
 
@@ -1222,16 +1245,37 @@ export function WorkspaceModule({
                 </button>
               </div>
 
-              {/* G-Code Export & Machine Safety Notice */}
+              {/* G-Code Export & Machine Safety + Unverified Dimension Gate */}
               <div className="p-2.5 bg-[#101721] border border-amber-500/40 rounded-sm space-y-2">
+                <div className="font-mono text-[10px] text-rose-300 font-semibold">
+                  {camDimsVerified
+                    ? 'Caliper sign-off confirmed — Verify on the machine before running.'
+                    : 'No CAM and no Release-for-Shop while any dimension is unverified.'}
+                </div>
+                <label className="flex items-start gap-2 font-mono text-[10px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="workspace-cam-verify-check"
+                    checked={camDimsVerified}
+                    onChange={(e) => setCamDimsVerified(e.target.checked)}
+                    className="mt-0.5 accent-emerald-400"
+                  />
+                  <span>
+                    Confirm all stock, hole &amp; bore dimensions were verified with physical calipers (not photo/QF-* placeholders).
+                  </span>
+                </label>
                 <div className="font-mono text-[10px] text-amber-300 font-semibold">
                   Verify on the machine before running.
                 </div>
                 <pre className="max-h-28 overflow-y-auto bg-[#090d12] p-2 rounded-sm font-mono text-[10px] text-emerald-300 leading-tight">
-                  {gcodeText.split('\n').slice(0, 12).join('\n')}
+                  {camDimsVerified
+                    ? gcodeText.split('\n').slice(0, 12).join('\n')
+                    : `; CAM LOCKED — No CAM and no Release-for-Shop while any dimension is unverified.\n; Verify on the machine before running.\n${gcodeText.split('\n').slice(0, 6).join('\n')}`}
                 </pre>
                 <button
                   type="button"
+                  disabled={!camDimsVerified}
+                  data-testid="workspace-export-gcode-btn"
                   onClick={() => {
                     triggerTextFileDownload(
                       `polyforge_${camStrategy.toLowerCase().replace(/\s+/g, '_')}.nc`,
@@ -1240,10 +1284,16 @@ export function WorkspaceModule({
                     );
                     setGcodeStatus('Exported .NC G-code — Verify on the machine before running.');
                   }}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-xs font-bold rounded-sm cursor-pointer"
+                  className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 font-mono text-xs font-bold rounded-sm ${
+                    camDimsVerified
+                      ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                      : 'bg-[#161f2b] border border-[#2a394e] text-slate-500 cursor-not-allowed'
+                  }`}
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Export G-Code (.NC) — Verify on the machine before running.
+                  {camDimsVerified
+                    ? 'Export G-Code (.NC) — Verify on the machine before running.'
+                    : 'CAM Locked (Unverified Dimensions) — Verify Calipers First'}
                 </button>
                 {gcodeStatus && <div className="font-mono text-[10px] text-emerald-300">{gcodeStatus}</div>}
               </div>

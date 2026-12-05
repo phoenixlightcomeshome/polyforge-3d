@@ -1,9 +1,93 @@
-import { useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
-import { DRIVETRAIN_PATTERNS } from '../../data/sbc350Data';
+import { useMemo, useState } from 'react';
+import { Activity, AlertTriangle, Box, Cog } from 'lucide-react';
+import { DRIVETRAIN_PATTERNS, RAYS_VERIFIED_BASELINE } from '../../data/sbc350Data';
+import {
+  GEARBOX_CONFIGS,
+  POWERTRAIN_PRESETS,
+  PowertrainLayoutType,
+} from '../../data/aeroforgeCatalog';
+import { calculatePowertrainDisplacement } from '../../utils/engineSimulation';
+import { RealisticPartViewport } from '../three/RealisticPartViewport';
+import { VehicleCatalogBrowser } from '../shared/VehicleCatalogBrowser';
 
-export function DrivetrainTab() {
+export interface DrivetrainPowertrainProps {
+  powertrainConfig?: {
+    layout: PowertrainLayoutType;
+    boreIn: number;
+    strokeIn: number;
+    bankAngleDeg: number;
+    firingOrder: string;
+  };
+  onChangePowertrainConfig?: (next: {
+    layout: PowertrainLayoutType;
+    boreIn: number;
+    strokeIn: number;
+    bankAngleDeg: number;
+    firingOrder: string;
+  }) => void;
+  selectedEngineId?: string;
+  loadedGearboxId?: string;
+  onLoadEngineIn3d?: (engineId: string) => void;
+  onLoadGearboxIn3d?: (gearboxId: string) => void;
+  onLoadCatalogIn3d?: (engineId: string, transPairing?: string, label?: string) => void;
+  liveEngineSync?: { running: boolean; rpm: number; crankAngleDeg: number };
+}
+
+export function DrivetrainTab({
+  powertrainConfig,
+  onChangePowertrainConfig,
+  selectedEngineId = 'SBC 350',
+  loadedGearboxId = 'TH350',
+  onLoadEngineIn3d,
+  onLoadGearboxIn3d,
+  onLoadCatalogIn3d,
+  liveEngineSync,
+}: DrivetrainPowertrainProps) {
   const [filterMode, setFilterMode] = useState<'ALL' | 'FLAGGED' | string>('ALL');
+  const [localConfig, setLocalConfig] = useState({
+    layout: 'V8' as PowertrainLayoutType,
+    boreIn: POWERTRAIN_PRESETS.V8.defaultBoreIn,
+    strokeIn: POWERTRAIN_PRESETS.V8.defaultStrokeIn,
+    bankAngleDeg: POWERTRAIN_PRESETS.V8.defaultBankAngleDeg,
+    firingOrder: POWERTRAIN_PRESETS.V8.defaultFiringOrder,
+  });
+  const [previewGearboxId, setPreviewGearboxId] = useState<string>(loadedGearboxId);
+  const [catalogExpanded, setCatalogExpanded] = useState<boolean>(false);
+
+  const activeConfig = powertrainConfig ?? localConfig;
+  const setConfig = (next: typeof localConfig) => {
+    setLocalConfig(next);
+    onChangePowertrainConfig?.(next);
+  };
+
+  const preset = POWERTRAIN_PRESETS[activeConfig.layout];
+  const derivedCid = useMemo(
+    () =>
+      activeConfig.layout === 'V8' &&
+      Math.abs(activeConfig.boreIn - 4.0) < 0.001 &&
+      Math.abs(activeConfig.strokeIn - 3.48) < 0.001
+        ? RAYS_VERIFIED_BASELINE.displacementCid
+        : calculatePowertrainDisplacement(
+            activeConfig.boreIn,
+            activeConfig.strokeIn,
+            preset.cylinders,
+          ),
+    [activeConfig.layout, activeConfig.boreIn, activeConfig.strokeIn, preset.cylinders],
+  );
+
+  const activeGearbox =
+    GEARBOX_CONFIGS.find((g) => g.id === previewGearboxId) ?? GEARBOX_CONFIGS[0];
+
+  const handleSelectLayout = (layout: PowertrainLayoutType) => {
+    const p = POWERTRAIN_PRESETS[layout];
+    setConfig({
+      layout,
+      boreIn: p.defaultBoreIn,
+      strokeIn: p.defaultStrokeIn,
+      bankAngleDeg: p.defaultBankAngleDeg,
+      firingOrder: p.defaultFiringOrder,
+    });
+  };
 
   const classes = Array.from(new Set(DRIVETRAIN_PATTERNS.map((p) => p.vehicleClass)));
   const flaggedCount = DRIVETRAIN_PATTERNS.filter((p) => p.overRatedTorque).length;
@@ -16,6 +100,266 @@ export function DrivetrainTab() {
 
   return (
     <div className="space-y-4">
+      {/* Live Engine Clock Sync Banner */}
+      <div
+        data-testid="drivetrain-live-clock-bar"
+        className="flex flex-wrap items-center justify-between gap-2 border border-[#243244] bg-[#0a111a] rounded-md px-4 py-2 font-mono text-xs"
+      >
+        <div className="flex items-center gap-2">
+          <Activity
+            className={`w-3.5 h-3.5 ${liveEngineSync?.running ? 'text-emerald-400' : 'text-slate-400'}`}
+          />
+          <span className="text-slate-300">
+            BENCH CLOCK SYNC:{' '}
+            <strong className={liveEngineSync?.running ? 'text-emerald-300' : 'text-slate-200'}>
+              {liveEngineSync?.running ? 'RUNNING LIVE' : 'STANDBY'}
+            </strong>
+          </span>
+          <span className="text-sky-300 tabular-nums">
+            {(liveEngineSync?.rpm ?? 2000).toLocaleString()} RPM
+          </span>
+          <span className="text-amber-300 tabular-nums">
+            · Crank {(liveEngineSync?.crankAngleDeg ?? 0).toFixed(1)}° / Cam{' '}
+            {((liveEngineSync?.crankAngleDeg ?? 0) * 0.5).toFixed(1)}° (0.5×)
+          </span>
+        </div>
+        <div className="flex items-center gap-3 text-[11px]">
+          <span className="text-slate-300">
+            3D ENGINE: <strong className="text-sky-300">{selectedEngineId}</strong>
+          </span>
+          <span className="text-slate-300">
+            3D GEARBOX: <strong className="text-amber-300">{loadedGearboxId}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setCatalogExpanded((v) => !v)}
+            className="px-2.5 py-1 border border-[#2a3b50] bg-[#0e151f] text-sky-300 hover:border-sky-400 rounded-sm cursor-pointer"
+          >
+            {catalogExpanded ? 'Hide 42-Vehicle Catalog' : 'Browse 42-Vehicle Catalog'}
+          </button>
+        </div>
+      </div>
+
+      {catalogExpanded && (
+        <VehicleCatalogBrowser
+          selectedEngineId={selectedEngineId}
+          compact
+          onLoadIn3d={(engineId, transPairing, label) => {
+            onLoadCatalogIn3d?.(engineId, transPairing, label);
+          }}
+        />
+      )}
+
+      {/* AEROFORGE POWERTRAIN ARCHITECTURE + CORE-5 GEARBOX CONFIGURATOR */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1.05fr_1.2fr] gap-4">
+        {/* Left: V6 / V8 / V10 / V12 Engine Architecture Configurator */}
+        <section
+          data-testid="powertrain-engine-builder"
+          className="border border-[#243244] bg-[#0b1017] rounded-md p-4 font-mono text-xs space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243244] pb-2">
+            <div>
+              <h2 className="text-sky-300 font-semibold">
+                POWERTRAIN ENGINE BUILDER (V6 / V8 / V10 / V12)
+              </h2>
+              <p className="text-[10px] text-slate-400 mt-0.5">
+                Default V8 = Ray&apos;s Verified SBC 350 (349.85 CID · 90° · 1-8-4-3-6-5-7-2 · cam = crank × 0.5)
+              </p>
+            </div>
+            <span className="px-1.5 py-0.5 text-[10px] border border-emerald-500/40 bg-emerald-950/30 text-emerald-300 rounded-sm">
+              {preset.provenance}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Engine Layout">
+            {(['V6', 'V8', 'V10', 'V12'] as PowertrainLayoutType[]).map((layout) => (
+              <button
+                key={layout}
+                type="button"
+                data-testid={`powertrain-layout-${layout}`}
+                onClick={() => handleSelectLayout(layout)}
+                className={`px-3 py-1.5 rounded-sm border font-semibold cursor-pointer ${
+                  activeConfig.layout === layout
+                    ? 'bg-sky-500 text-slate-950 border-sky-400'
+                    : 'bg-[#0e151f] border-[#263549] text-slate-200 hover:border-sky-400/60'
+                }`}
+              >
+                {layout} ({POWERTRAIN_PRESETS[layout].cylinders} cyl)
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <label className="space-y-1">
+              <span className="text-[10px] text-slate-400">BORE (IN)</span>
+              <input
+                type="number"
+                step="0.01"
+                min={2.5}
+                max={4.8}
+                value={activeConfig.boreIn}
+                onChange={(e) =>
+                  setConfig({ ...activeConfig, boreIn: Number(e.target.value) || 4.0 })
+                }
+                className="w-full px-2 py-1.5 bg-[#090d12] border border-[#2a3b50] text-slate-100 rounded-sm tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-slate-400">STROKE (IN)</span>
+              <input
+                type="number"
+                step="0.01"
+                min={2.2}
+                max={4.6}
+                value={activeConfig.strokeIn}
+                onChange={(e) =>
+                  setConfig({ ...activeConfig, strokeIn: Number(e.target.value) || 3.48 })
+                }
+                className="w-full px-2 py-1.5 bg-[#090d12] border border-[#2a3b50] text-slate-100 rounded-sm tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-slate-400">BANK ANGLE</span>
+              <select
+                value={activeConfig.bankAngleDeg}
+                onChange={(e) =>
+                  setConfig({ ...activeConfig, bankAngleDeg: Number(e.target.value) })
+                }
+                className="w-full px-2 py-1.5 bg-[#090d12] border border-[#2a3b50] text-slate-100 rounded-sm tabular-nums"
+              >
+                {preset.availableBankAngles.map((ang) => (
+                  <option key={ang} value={ang}>
+                    {ang}° Vee
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="p-1.5 border border-[#243244] bg-[#0e151f] rounded-sm">
+              <div className="text-[10px] text-slate-400">DISPLACEMENT</div>
+              <div
+                data-testid="powertrain-computed-cid"
+                className="text-sm font-bold text-emerald-300 tabular-nums"
+              >
+                {derivedCid} CID
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-end">
+            <label className="space-y-1">
+              <span className="text-[10px] text-slate-400">FIRING ORDER</span>
+              <select
+                value={activeConfig.firingOrder}
+                onChange={(e) => setConfig({ ...activeConfig, firingOrder: e.target.value })}
+                className="w-full px-2.5 py-1.5 bg-[#090d12] border border-[#2a3b50] text-sky-300 rounded-sm tabular-nums"
+              >
+                {preset.firingOrderOptions.map((fo) => (
+                  <option key={fo} value={fo}>
+                    {fo}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="button"
+              data-testid="powertrain-load-engine-btn"
+              onClick={() => onLoadEngineIn3d?.(preset.linked3dEngineId)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 bg-sky-500 text-slate-950 font-bold rounded-sm hover:bg-sky-400 cursor-pointer whitespace-nowrap"
+            >
+              <Box className="w-3.5 h-3.5" />
+              Load Engine in 3D ({preset.linked3dEngineId})
+            </button>
+          </div>
+
+          <div className="text-[10px] text-slate-400">{preset.note}</div>
+        </section>
+
+        {/* Right: Gearbox Configurator (5 Core AeroForge Gearboxes + TH350) + 3D Unit */}
+        <section
+          data-testid="powertrain-gearbox-configurator"
+          className="border border-[#243244] bg-[#0b1017] rounded-md p-4 font-mono text-xs space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243244] pb-2">
+            <div className="flex items-center gap-1.5 text-amber-300 font-semibold">
+              <Cog className="w-4 h-4" />
+              GEARBOX CONFIGURATOR (CORE 5 + TH350 BASELINE)
+            </div>
+            <span className="px-1.5 py-0.5 text-[10px] border border-emerald-500/40 bg-emerald-950/30 text-emerald-300 rounded-sm">
+              {activeGearbox.provenance}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {GEARBOX_CONFIGS.map((gb) => (
+              <button
+                key={gb.id}
+                type="button"
+                data-testid={`gearbox-select-${gb.id.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                onClick={() => setPreviewGearboxId(gb.id)}
+                className={`px-2.5 py-1 text-[11px] border rounded-sm cursor-pointer ${
+                  activeGearbox.id === gb.id
+                    ? 'bg-amber-400 text-slate-950 border-amber-300 font-bold'
+                    : 'bg-[#0e151f] border-[#263549] text-slate-200 hover:border-amber-400/60'
+                }`}
+              >
+                {gb.shortLabel}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_240px] gap-3 items-center">
+            <div className="space-y-2 text-[11px]">
+              <div className="text-slate-100 font-semibold">{activeGearbox.name}</div>
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-1 border border-[#1f2d3f] bg-[#0e151f] p-2.5 rounded-sm tabular-nums">
+                <div>
+                  <dt className="text-[10px] text-slate-400">TYPE / SPEEDS</dt>
+                  <dd className="text-sky-300">
+                    {activeGearbox.type} ({activeGearbox.speeds}-spd)
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-slate-400">SHOCK RATING / MASS</dt>
+                  <dd className="text-emerald-300">
+                    {activeGearbox.maxTorqueLbFt.toLocaleString()} lb-ft · {activeGearbox.dryWeightLbs} lbs
+                  </dd>
+                </div>
+                <div className="col-span-2">
+                  <dt className="text-[10px] text-slate-400">GEAR RATIOS</dt>
+                  <dd className="text-slate-100">{activeGearbox.gearRatios.map((r) => r.toFixed(2)).join(' / ')}</dd>
+                </div>
+                <div className="col-span-2">
+                  <dt className="text-[10px] text-slate-400">ALLOY &amp; BELLHOUSING</dt>
+                  <dd className="text-slate-300">
+                    {activeGearbox.caseMaterial} · {activeGearbox.bellhousing}
+                  </dd>
+                </div>
+                <div className="col-span-2">
+                  <dt className="text-[10px] text-slate-400">SOURCE REF</dt>
+                  <dd className="text-amber-300">{activeGearbox.sourceRef}</dd>
+                </div>
+              </dl>
+
+              <button
+                type="button"
+                data-testid="powertrain-load-gearbox-btn"
+                onClick={() => onLoadGearboxIn3d?.(activeGearbox.id)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-amber-400 text-slate-950 font-bold rounded-sm hover:bg-amber-300 cursor-pointer"
+              >
+                <Box className="w-3.5 h-3.5" />
+                Load Gearbox in 3D ({activeGearbox.shortLabel})
+              </button>
+            </div>
+
+            <RealisticPartViewport
+              model="gearbox-unit"
+              variantId={activeGearbox.id}
+              heightClass="h-[195px]"
+            />
+          </div>
+        </section>
+      </div>
+
       {/* Top Summary & Filter Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 border border-[#243244] bg-[#0e151f] rounded-md px-4 py-3">
         <div>

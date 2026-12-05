@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { FolderKanban, FolderOpen, Save } from 'lucide-react';
 import {
   DEFAULT_TUNE_PARAMS,
@@ -8,7 +8,13 @@ import {
   TuneParams,
   WORKBENCH_TABS,
 } from './data/sbc350Data';
+import {
+  GEARBOX_CONFIGS,
+  POWERTRAIN_PRESETS,
+  PowertrainLayoutType,
+} from './data/aeroforgeCatalog';
 import { applyUpgradesToSpec } from './utils/engineMath';
+import { FailureFaultMode } from './utils/engineSimulation';
 import { BenchTab } from './components/tabs/BenchTab';
 import { CalibrateTab } from './components/tabs/CalibrateTab';
 import { SketchBuildTab } from './components/tabs/SketchBuildTab';
@@ -35,6 +41,20 @@ import {
   createInitialStudioState,
 } from './utils/studioEngine';
 import { probeBrowserHardware } from './components/studio/HardwareCapabilitiesPanel';
+
+export interface SharedPowertrainConfig {
+  layout: PowertrainLayoutType;
+  boreIn: number;
+  strokeIn: number;
+  bankAngleDeg: number;
+  firingOrder: string;
+}
+
+export interface LiveEngineTelemetrySync {
+  running: boolean;
+  rpm: number;
+  crankAngleDeg: number;
+}
 
 const STORAGE_KEY = 'polyforge3d_saved_builds_v1';
 
@@ -92,9 +112,24 @@ export default function App() {
   const [tuneParams, setTuneParams] = useState<TuneParams>(DEFAULT_TUNE_PARAMS);
   const [catalogEngineId, setCatalogEngineId] = useState<string>('SBC 350');
   const [catalogTransmissionId, setCatalogTransmissionId] = useState<string>('TH350');
+  const [loadedGearbox3dId, setLoadedGearbox3dId] = useState<string>('TH350');
+  const [powertrainConfig, setPowertrainConfig] = useState<SharedPowertrainConfig>(() => ({
+    layout: 'V8',
+    boreIn: POWERTRAIN_PRESETS.V8.defaultBoreIn,
+    strokeIn: POWERTRAIN_PRESETS.V8.defaultStrokeIn,
+    bankAngleDeg: POWERTRAIN_PRESETS.V8.defaultBankAngleDeg,
+    firingOrder: POWERTRAIN_PRESETS.V8.defaultFiringOrder,
+  }));
+  const [liveEngineSync, setLiveEngineSync] = useState<LiveEngineTelemetrySync>({
+    running: false,
+    rpm: 2000,
+    crankAngleDeg: 0,
+  });
   const [savedBuilds, setSavedBuilds] = useState<SavedBuildRecord[]>(readSavedBuildsFromStorage);
   const [buildFlash, setBuildFlash] = useState<string | null>(null);
   const [forcedBenchView, setForcedBenchView] = useState<{ mode: EngineViewMode; seq: number } | null>(null);
+  const [forcedAssemblyStep, setForcedAssemblyStep] = useState<{ stepIndex: number; seq: number } | null>(null);
+  const [faultMode, setFaultMode] = useState<FailureFaultMode>('Nominal');
 
   // Unified shared PolyForge + Aerospace Studio state
   const [studioModule, setStudioModule] = useState<StudioModuleId>('modeler');
@@ -181,6 +216,18 @@ export default function App() {
     setSavedBuilds((prev) => prev.filter((b) => b.id !== id));
   };
 
+  const handleImportBuilds = (imported: SavedBuildRecord[]) => {
+    if (!imported.length) return;
+    setSavedBuilds((prev) => {
+      const existingIds = new Set(prev.map((b) => b.id));
+      const fresh = imported.map((b, i) =>
+        existingIds.has(b.id) ? { ...b, id: `${b.id}-imp-${Date.now()}-${i}` } : b,
+      );
+      return [...fresh, ...prev];
+    });
+    setBuildFlash(`Imported ${imported.length} build snapshot(s)`);
+  };
+
   const handleOpenDrawingRoom = (sheetNo: string) => {
     setSelectedRoomSheet(sheetNo);
     setActiveTab('drawing-room');
@@ -188,6 +235,11 @@ export default function App() {
 
   const handleJumpToBenchPart = (partId: string) => {
     setBenchSelectedPartId(partId);
+    setActiveTab('bench');
+  };
+
+  const handleJumpToAssemblyStep = (stepIndex: number) => {
+    setForcedAssemblyStep((prev) => ({ stepIndex, seq: (prev?.seq ?? 0) + 1 }));
     setActiveTab('bench');
   };
 
@@ -201,6 +253,55 @@ export default function App() {
     setActiveTab('polyforge-studio');
     window.scrollTo({ top: 0 });
   };
+
+  const handleLoadCatalogIn3d = useCallback(
+    (engineId: string, transPairing?: string, vehicleLabel?: string) => {
+      setCatalogEngineId(engineId);
+      if (transPairing) {
+        const matchedGb = GEARBOX_CONFIGS.find(
+          (g) =>
+            transPairing.toLowerCase().includes(g.id.toLowerCase()) ||
+            transPairing.toLowerCase().includes(g.shortLabel.toLowerCase()),
+        );
+        if (matchedGb) {
+          setLoadedGearbox3dId(matchedGb.id);
+          setCatalogTransmissionId(matchedGb.id);
+        }
+      }
+      setBuildFlash(
+        `Loaded ${engineId}${vehicleLabel ? ` (${vehicleLabel})` : ''} into 3D Bench`,
+      );
+      setActiveTab('bench');
+      window.scrollTo({ top: 0 });
+    },
+    [],
+  );
+
+  const handleLoadEngineIn3d = useCallback((engineId: string) => {
+    setCatalogEngineId(engineId);
+    setBuildFlash(`Loaded Powertrain ${engineId} into 3D Bench`);
+    setActiveTab('bench');
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const handleLoadGearboxIn3d = useCallback((gearboxId: string) => {
+    setLoadedGearbox3dId(gearboxId);
+    setCatalogTransmissionId(gearboxId);
+    setBuildFlash(`Paired Gearbox ${gearboxId} with 3D Bench`);
+  }, []);
+
+  const handleLiveSync = useCallback((sync: LiveEngineTelemetrySync) => {
+    setLiveEngineSync((prev) => {
+      if (
+        prev.running === sync.running &&
+        prev.rpm === sync.rpm &&
+        Math.abs(prev.crankAngleDeg - sync.crankAngleDeg) < 12
+      ) {
+        return prev;
+      }
+      return sync;
+    });
+  }, []);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#090d12] text-slate-100">
@@ -306,22 +407,36 @@ export default function App() {
           <BenchTab
             selectedEngineId={catalogEngineId}
             onSelectEngine={setCatalogEngineId}
+            loadedGearboxId={loadedGearbox3dId}
+            powertrainConfig={powertrainConfig}
+            onLiveTelemetrySync={handleLiveSync}
             appliedSpec={appliedSpec}
             selectedPartId={benchSelectedPartId}
             onSelectPart={setBenchSelectedPartId}
             forcedViewMode={forcedBenchView}
+            forcedAssemblyStep={forcedAssemblyStep}
+            faultMode={faultMode}
+            onChangeFaultMode={setFaultMode}
+            onOpenBuildsCompare={() => setActiveTab('builds')}
           />
         )}
         {activeTab === 'calibrate' && <CalibrateTab />}
         {activeTab === 'sketch' && <SketchBuildTab />}
         {activeTab === 'parts-matrix' && (
-          <PartsMatrixTab onJumpToBenchPart={handleJumpToBenchPart} />
+          <PartsMatrixTab
+            selectedEngineId={catalogEngineId}
+            onLoadCatalogIn3d={handleLoadCatalogIn3d}
+            onJumpToBenchPart={handleJumpToBenchPart}
+            onJumpToAssemblyStep={handleJumpToAssemblyStep}
+          />
         )}
         {activeTab === 'drawing-sheet' && (
           <DrawingSheetTab
             selectedEngineId={catalogEngineId}
             onSelectEngine={setCatalogEngineId}
             onJumpToBenchPart={handleJumpToBenchPart}
+            studioState={studioState}
+            solidSpecs={solidSpecs}
           />
         )}
         {activeTab === 'drawings' && (
@@ -336,16 +451,38 @@ export default function App() {
             onSelectSheet={setSelectedRoomSheet}
             onBackToRegister={() => setActiveTab('drawings')}
             onJumpToBenchPart={handleJumpToBenchPart}
+            selectedEngineId={catalogEngineId}
+            studioState={studioState}
+            solidSpecs={solidSpecs}
           />
         )}
         {activeTab === 'mfg-matrix' && <MfgMatrixTab />}
-        {activeTab === 'tune' && <TuneTab tune={tuneParams} onChangeTune={setTuneParams} />}
+        {activeTab === 'tune' && (
+          <TuneTab
+            tune={tuneParams}
+            onChangeTune={setTuneParams}
+            faultMode={faultMode}
+            onChangeFaultMode={setFaultMode}
+            onQuickSaveBuild={handleQuickSaveBuild}
+            onOpenBuildsCompare={() => setActiveTab('builds')}
+            savedBuildsCount={savedBuilds.length}
+          />
+        )}
         {activeTab === 'engine-config' && (
           <EngineConfigTab
             selectedEngineId={catalogEngineId}
             onSelectEngine={setCatalogEngineId}
+            powertrainConfig={powertrainConfig}
+            onChangePowertrainConfig={setPowertrainConfig}
+            loadedGearboxId={loadedGearbox3dId}
+            onLoadEngineIn3d={handleLoadEngineIn3d}
+            onLoadGearboxIn3d={handleLoadGearboxIn3d}
+            liveEngineSync={liveEngineSync}
             appliedUpgradeIds={appliedUpgradeIds}
             appliedSpec={appliedSpec}
+            onQuickSaveBuild={handleQuickSaveBuild}
+            onOpenBuildsCompare={() => setActiveTab('builds')}
+            savedBuildsCount={savedBuilds.length}
           />
         )}
         {activeTab === 'modify' && (
@@ -354,13 +491,28 @@ export default function App() {
             onApplyUpgrades={setAppliedUpgradeIds}
           />
         )}
-        {activeTab === 'drivetrain' && <DrivetrainTab />}
+        {activeTab === 'drivetrain' && (
+          <DrivetrainTab
+            powertrainConfig={powertrainConfig}
+            onChangePowertrainConfig={setPowertrainConfig}
+            selectedEngineId={catalogEngineId}
+            loadedGearboxId={loadedGearbox3dId}
+            onLoadEngineIn3d={handleLoadEngineIn3d}
+            onLoadGearboxIn3d={handleLoadGearboxIn3d}
+            onLoadCatalogIn3d={handleLoadCatalogIn3d}
+            liveEngineSync={liveEngineSync}
+          />
+        )}
         {activeTab === 'aero-matrix' && (
           <AeroMatrixTab
             selectedEngineId={catalogEngineId}
             selectedTransmissionId={catalogTransmissionId}
             onSelectEngine={setCatalogEngineId}
-            onSelectTransmission={setCatalogTransmissionId}
+            onSelectTransmission={(trId) => {
+              setCatalogTransmissionId(trId);
+              setLoadedGearbox3dId(trId);
+            }}
+            onLoadCatalogIn3d={handleLoadCatalogIn3d}
             onOpenDrawingRoom={handleOpenDrawingRoom}
           />
         )}
@@ -398,6 +550,7 @@ export default function App() {
             onQuickSaveBuild={handleQuickSaveBuild}
             onLoadBuild={handleLoadBuild}
             onDeleteBuild={handleDeleteBuild}
+            onImportBuilds={handleImportBuilds}
           />
         )}
       </main>

@@ -21,6 +21,7 @@ import {
   BuiltEngineAssembly,
   SubPartSelectionInfo,
 } from './engineAssemblyBuilder';
+import { FailureFaultMode, simulateWhatIfFault } from '../../utils/engineSimulation';
 import { detectSoftwareWebGL } from './webglUtils';
 import {
   configureShowroomLighting,
@@ -64,6 +65,11 @@ interface EngineBenchViewportProps {
   cycleRpm: number;
   showAirFuelFlow?: boolean;
   loadPct?: number;
+  faultMode?: FailureFaultMode;
+  explodedAmount?: number;
+  assemblyVisiblePartIds?: string[] | null;
+  assemblyActivePartId?: string | null;
+  assemblyTargetPartId?: string | null;
   onKinematicsUpdate: (k: CrankKinematics) => void;
   measureActive: boolean;
   measureResetTrigger: number;
@@ -96,6 +102,11 @@ export function EngineBenchViewport({
   cycleRpm,
   showAirFuelFlow = false,
   loadPct = 65,
+  faultMode = 'Nominal',
+  explodedAmount = 0,
+  assemblyVisiblePartIds = null,
+  assemblyActivePartId = null,
+  assemblyTargetPartId = null,
   onKinematicsUpdate,
   measureActive,
   measureResetTrigger,
@@ -115,6 +126,11 @@ export function EngineBenchViewport({
   const cycleRpmRef = useRef<number>(cycleRpm);
   const showAirFuelFlowRef = useRef<boolean>(showAirFuelFlow);
   const loadPctRef = useRef<number>(loadPct);
+  const faultModeRef = useRef<FailureFaultMode>(faultMode);
+  const explodedAmountRef = useRef<number>(explodedAmount);
+  const assemblyVisibleRef = useRef<string[] | null>(assemblyVisiblePartIds);
+  const assemblyActiveRef = useRef<string | null>(assemblyActivePartId);
+  const assemblyTargetRef = useRef<string | null>(assemblyTargetPartId);
   const measureActiveRef = useRef<boolean>(measureActive);
   const onSelectPartRef = useRef(onSelectPart);
   const onSelectSubPartRef = useRef(onSelectSubPart);
@@ -169,13 +185,24 @@ export function EngineBenchViewport({
   useEffect(() => {
     viewModeRef.current = viewMode;
     selectedPartRef.current = selectedPartId;
+    explodedAmountRef.current = explodedAmount;
+    assemblyVisibleRef.current = assemblyVisiblePartIds;
+    assemblyActiveRef.current = assemblyActivePartId;
+    assemblyTargetRef.current = assemblyTargetPartId;
     applyViewModeFnRef.current?.();
     if (viewMode === 'THERMAL') {
       kickLoopFnRef.current?.();
     } else {
       requestRenderFnRef.current?.();
     }
-  }, [viewMode, selectedPartId]);
+  }, [
+    viewMode,
+    selectedPartId,
+    explodedAmount,
+    assemblyVisiblePartIds,
+    assemblyActivePartId,
+    assemblyTargetPartId,
+  ]);
 
   useEffect(() => {
     studioBgRef.current = studioBg;
@@ -209,12 +236,13 @@ export function EngineBenchViewport({
     cycleRpmRef.current = cycleRpm;
     showAirFuelFlowRef.current = showAirFuelFlow;
     loadPctRef.current = loadPct;
+    faultModeRef.current = faultMode;
     if (runCycle || showAirFuelFlow || viewModeRef.current === 'THERMAL') {
       kickLoopFnRef.current?.();
     } else {
       requestRenderFnRef.current?.();
     }
-  }, [runCycle, cycleRpm, showAirFuelFlow, loadPct]);
+  }, [runCycle, cycleRpm, showAirFuelFlow, loadPct, faultMode]);
 
   useEffect(() => {
     measureActiveRef.current = measureActive;
@@ -392,6 +420,9 @@ export function EngineBenchViewport({
       const coolant = simulateCoolantCircuit({ rpm, loadPct: load });
       const airFuel = simulateAirflowAndFuel({ rpm, crankAngleDeg: effDeg });
       const bearings = simulateBearingThermalAndOil({ rpm, loadPct: load });
+      const faultOut = simulateWhatIfFault(faultModeRef.current, { rpm, loadPct: load });
+      const useFault = faultModeRef.current !== 'Nominal';
+
       currentAssembly.updateFlowVisuals({
         showCoolantFlow: viewModeRef.current === 'THERMAL',
         showAirFuelFlow: showAirFuelFlowRef.current,
@@ -399,15 +430,27 @@ export function EngineBenchViewport({
         timeSec: flowTimeSec,
         rpm,
         crankAngleDeg: effDeg,
-        coolantFlowGpm: coolant.flowGpm,
-        thermostatTempF: coolant.thermostatOutletF,
-        hotspotTempF: coolant.exhaustPortTempF,
+        coolantFlowGpm: useFault ? faultOut.coolantFlowGpm : coolant.flowGpm,
+        thermostatTempF: useFault ? faultOut.coolantF : coolant.thermostatOutletF,
+        hotspotTempF: useFault ? faultOut.hotspotTempF : coolant.exhaustPortTempF,
         airflowCfm: airFuel.airflowCfm,
         activeFiringCylinder: airFuel.activeFiringCylinder,
-        mainBearingTempF: bearings.mainBearingTempF,
-        rodBearingTempF: bearings.rodBearingTempF,
-        camBearingTempF: bearings.camBearingTempF,
+        mainBearingTempF: useFault ? faultOut.mainBearingTempF : bearings.mainBearingTempF,
+        rodBearingTempF: useFault ? faultOut.rodBearingTempF : bearings.rodBearingTempF,
+        camBearingTempF: useFault ? faultOut.camBearingTempF : bearings.camBearingTempF,
+        egtF: faultOut.egtF,
+        ectF: faultOut.ectF,
+        faultActive: useFault,
       });
+    }
+
+    function getAssemblyViewOpts() {
+      return {
+        explodedAmount: explodedAmountRef.current,
+        assemblyVisiblePartIds: assemblyVisibleRef.current,
+        assemblyActivePartId: assemblyActiveRef.current,
+        assemblyTargetPartId: assemblyTargetRef.current,
+      };
     }
 
     function mountEngine(id: string) {
@@ -416,7 +459,7 @@ export function EngineBenchViewport({
         currentAssembly = null;
       }
       currentAssembly = buildEngineAssembly(scene, bundle, id, isSoftwareGl);
-      currentAssembly.applyViewMode(viewModeRef.current, selectedPartRef.current);
+      currentAssembly.applyViewMode(viewModeRef.current, selectedPartRef.current, getAssemblyViewOpts());
       const k = currentAssembly.animateCycle(crankAngleDeg, cycleRpmRef.current);
       syncFlows();
       onKinematicsRef.current(k);
@@ -430,7 +473,7 @@ export function EngineBenchViewport({
     rebuildEngineFnRef.current = mountEngine;
 
     applyViewModeFnRef.current = () => {
-      currentAssembly?.applyViewMode(viewModeRef.current, selectedPartRef.current);
+      currentAssembly?.applyViewMode(viewModeRef.current, selectedPartRef.current, getAssemblyViewOpts());
       syncFlows();
       controls.update();
       drawFrame();

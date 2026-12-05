@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { SSAOPass } from 'three/addons/postprocessing/SSAOPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
   PolyForgeStudioState,
   StudioMaterialDef,
@@ -49,6 +56,7 @@ interface StudioModelerViewportProps {
   onDropMaterialOnPart?: (partId: string, materialId: string) => void;
   onKinematicsTick?: (crankDeg: number, camDeg: number) => void;
   onRegisterCapture?: (captureFn: (w: number, h: number) => string | null) => void;
+  onRegisterCanvas?: (canvas: HTMLCanvasElement | null) => void;
   showThermalFlow?: boolean;
   showAirFuelFlow?: boolean;
   simRpm?: number;
@@ -329,6 +337,7 @@ export function StudioModelerViewport({
   onDropMaterialOnPart,
   onKinematicsTick,
   onRegisterCapture,
+  onRegisterCanvas,
   showThermalFlow = false,
   showAirFuelFlow = false,
   simRpm = 2400,
@@ -353,9 +362,11 @@ export function StudioModelerViewport({
   const onDropMaterialRef = useRef(onDropMaterialOnPart);
   const onKinematicsRef = useRef(onKinematicsTick);
   const onRegisterCaptureRef = useRef(onRegisterCapture);
+  const onRegisterCanvasRef = useRef(onRegisterCanvas);
 
   const syncSceneFnRef = useRef<(() => void) | null>(null);
   const rebuildCustomFnRef = useRef<(() => void) | null>(null);
+  const rebuildHdriFnRef = useRef<(() => void) | null>(null);
   const requestRenderFnRef = useRef<(() => void) | null>(null);
   const kickLoopFnRef = useRef<(() => void) | null>(null);
   const dropRaycastFnRef = useRef<((clientX: number, clientY: number) => string | null) | null>(null);
@@ -380,6 +391,7 @@ export function StudioModelerViewport({
   onDropMaterialRef.current = onDropMaterialOnPart;
   onKinematicsRef.current = onKinematicsTick;
   onRegisterCaptureRef.current = onRegisterCapture;
+  onRegisterCanvasRef.current = onRegisterCanvas;
 
   useEffect(() => {
     const pv = PRESET_VIEWS[cameraPreset];
@@ -413,6 +425,15 @@ export function StudioModelerViewport({
     solidSpecs.flangeLengthIn,
     studioState.activeSpacePartId,
   ]);
+
+  const hdrPinsSignature = studioState.hdrPins
+    .map((p) => `${p.id}:${p.u.toFixed(3)},${p.v.toFixed(3)},${p.brightness.toFixed(2)},${p.color}`)
+    .join('|');
+
+  useEffect(() => {
+    rebuildHdriFnRef.current?.();
+    requestRenderFnRef.current?.();
+  }, [studioState.hdriEnv, studioState.sunTimeOfDay, hdrPinsSignature]);
 
   useEffect(() => {
     syncSceneFnRef.current?.();
@@ -459,12 +480,108 @@ export function StudioModelerViewport({
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
+    RectAreaLightUniformsLib.init();
     const bundle = initShowroomBundle(renderer);
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x090e14);
     scene.fog = new THREE.FogExp2(0x090e14, 0.024);
     scene.environment = bundle.envTex;
     configureShowroomLighting(scene, isSoftwareGl);
+
+    // Dynamic PMREMGenerator HDRI environment driven by hdriEnv, hdrPins & sunTimeOfDay
+    const pmremGen = new THREE.PMREMGenerator(renderer);
+    pmremGen.compileEquirectangularShader();
+    let dynEnvTarget: THREE.WebGLRenderTarget | null = null;
+
+    function rebuildDynamicHdri() {
+      const st = stateRef.current;
+      const envScene = new THREE.Scene();
+      const skyBg =
+        st.hdriEnv === 'Outdoor'
+          ? 0x2d5fa8
+          : st.hdriEnv === 'Workshop'
+            ? 0x201c17
+            : 0x11161f;
+      envScene.background = new THREE.Color(skyBg);
+
+      const envGeos: THREE.BufferGeometry[] = [];
+      const envMats: THREE.Material[] = [];
+
+      const domeGeo = new THREE.SphereGeometry(28, 24, 14);
+      const domeMat = new THREE.MeshBasicMaterial({ color: skyBg, side: THREE.BackSide });
+      envScene.add(new THREE.Mesh(domeGeo, domeMat));
+      envGeos.push(domeGeo);
+      envMats.push(domeMat);
+
+      // Sun sphere when Outdoor or warm overhead shop panel when Studio/Workshop
+      const sunNorm = Math.sin(
+        THREE.MathUtils.clamp((st.sunTimeOfDay - 6) / 14, 0.05, 0.95) * Math.PI,
+      );
+      if (st.hdriEnv === 'Outdoor') {
+        const sunGeo = new THREE.SphereGeometry(2.2, 16, 12);
+        const sunMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(0xfff4d6).multiplyScalar(2.6 + sunNorm * 2.8),
+        });
+        const sunMesh = new THREE.Mesh(sunGeo, sunMat);
+        const azimuth = ((st.sunTimeOfDay - 6) / 14 - 0.5) * Math.PI * 0.9;
+        sunMesh.position.set(
+          Math.sin(azimuth) * 16,
+          3.5 + sunNorm * 13,
+          Math.cos(azimuth) * 12,
+        );
+        envScene.add(sunMesh);
+        envGeos.push(sunGeo);
+        envMats.push(sunMat);
+      } else {
+        const softGeo = new THREE.PlaneGeometry(14, 10);
+        const softMat = new THREE.MeshBasicMaterial({
+          color: new THREE.Color(st.hdriEnv === 'Workshop' ? 0xffe4c4 : 0xfff8ef).multiplyScalar(
+            st.hdriEnv === 'Workshop' ? 2.8 : 3.6,
+          ),
+          side: THREE.DoubleSide,
+        });
+        const softMesh = new THREE.Mesh(softGeo, softMat);
+        softMesh.position.set(0, 11, 1.5);
+        softMesh.lookAt(0, 1, 0);
+        envScene.add(softMesh);
+        envGeos.push(softGeo);
+        envMats.push(softMat);
+      }
+
+      // Render each user-editable HDR Pin as an oriented glowing card on spherical shell
+      st.hdrPins.forEach((pin) => {
+        const theta = pin.u * Math.PI * 2;
+        const phi = THREE.MathUtils.clamp(pin.v, 0.06, 0.92) * Math.PI;
+        const radius = 15.5;
+        const cardGeo = new THREE.PlaneGeometry(5.5, 4.0);
+        const cardColor = new THREE.Color(pin.color).multiplyScalar(
+          1.6 + pin.brightness * 2.5,
+        );
+        const cardMat = new THREE.MeshBasicMaterial({
+          color: cardColor,
+          side: THREE.DoubleSide,
+        });
+        const cardMesh = new THREE.Mesh(cardGeo, cardMat);
+        cardMesh.position.set(
+          radius * Math.sin(phi) * Math.cos(theta),
+          radius * Math.cos(phi) + 1.5,
+          radius * Math.sin(phi) * Math.sin(theta),
+        );
+        cardMesh.lookAt(0, 1.3, 0);
+        envScene.add(cardMesh);
+        envGeos.push(cardGeo);
+        envMats.push(cardMat);
+      });
+
+      const nextRT = pmremGen.fromScene(envScene, 0.04);
+      if (dynEnvTarget) dynEnvTarget.dispose();
+      dynEnvTarget = nextRT;
+      scene.environment = nextRT.texture;
+
+      envGeos.forEach((g) => g.dispose());
+      envMats.forEach((m) => m.dispose());
+    }
+    rebuildHdriFnRef.current = rebuildDynamicHdri;
 
     // Add dynamic studio lights controlled by Render module
     const extraLightsGroup = new THREE.Group();
@@ -603,22 +720,34 @@ export function StudioModelerViewport({
       renderer.toneMappingExposure = 0.85 + st.hdriIntensity * 0.28 + Math.max(0, sunNorm) * 0.15;
       causticsLight.intensity = st.causticsEnabled ? 3.2 : 0;
 
-      // Dynamic lights
+      // Dynamic lights (real RectAreaLight for Area/Planar + Point/Spot)
       while (dynLightObjs.length > 0) {
         const l = dynLightObjs.pop();
-        if (l) extraLightsGroup.remove(l);
+        if (l) {
+          extraLightsGroup.remove(l);
+          l.dispose?.();
+        }
       }
       st.lights.forEach((ld) => {
         if (!ld.enabled) return;
         let lightObj: THREE.Light;
         if (ld.type === 'Point') {
           lightObj = new THREE.PointLight(ld.color, ld.intensity * 1.4, 20);
+          lightObj.position.set(...ld.position);
         } else if (ld.type === 'Spot') {
           lightObj = new THREE.SpotLight(ld.color, ld.intensity * 2.0, 22, Math.PI / 4, 0.4);
+          lightObj.position.set(...ld.position);
+        } else if (ld.type === 'Area' || ld.type === 'Planar') {
+          const rectW = ld.type === 'Planar' ? 5.2 : 3.0;
+          const rectH = ld.type === 'Planar' ? 3.2 : 2.0;
+          const rect = new THREE.RectAreaLight(ld.color, ld.intensity * 3.2, rectW, rectH);
+          rect.position.set(...ld.position);
+          rect.lookAt(0, 1.35, 0.35);
+          lightObj = rect;
         } else {
           lightObj = new THREE.DirectionalLight(ld.color, ld.intensity * 0.45);
+          lightObj.position.set(...ld.position);
         }
-        lightObj.position.set(...ld.position);
         extraLightsGroup.add(lightObj);
         dynLightObjs.push(lightObj);
       });
@@ -779,27 +908,95 @@ export function StudioModelerViewport({
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
-    // Capture support for Render Queue / Video
+    // GPU Post-Processing EffectComposer (SSAOPass + UnrealBloomPass + BokehPass + OutputPass)
+    // Skipped cleanly on software WebGL (SwiftShader) so headless verification stays fast & responsive.
+    const composer = !isSoftwareGl ? new EffectComposer(renderer) : null;
+    const renderPass = composer ? new RenderPass(scene, activeCam) : null;
+    const ssaoPass = composer ? new SSAOPass(scene, perspCam, width, height) : null;
+    const bloomPass = composer
+      ? new UnrealBloomPass(new THREE.Vector2(width, height), 0.24, 0.55, 0.92)
+      : null;
+    const bokehPass = composer
+      ? new BokehPass(scene, perspCam, { focus: 5.5, aperture: 0.00004, maxblur: 0.006 })
+      : null;
+    const outputPass = composer ? new OutputPass() : null;
+
+    if (composer && renderPass && ssaoPass && bloomPass && bokehPass && outputPass) {
+      ssaoPass.kernelRadius = 0.45;
+      ssaoPass.minDistance = 0.001;
+      ssaoPass.maxDistance = 0.14;
+      composer.addPass(renderPass);
+      composer.addPass(ssaoPass);
+      composer.addPass(bloomPass);
+      composer.addPass(bokehPass);
+      composer.addPass(outputPass);
+    }
+
+    function renderActiveFrame() {
+      if (composer && renderPass && ssaoPass && bloomPass && bokehPass && !isSoftwareGl) {
+        const st = stateRef.current;
+        renderPass.camera = activeCam;
+        ssaoPass.camera = perspCam;
+        ssaoPass.enabled = Boolean(st.ambientOcclusion && activeCam === perspCam);
+        bloomPass.enabled = Boolean(st.rayTraceReflections || st.globalIllumination);
+        bloomPass.strength = st.rayTraceReflections ? 0.28 : 0.14;
+        bokehPass.camera = perspCam;
+        bokehPass.enabled = Boolean(st.dofEnabled && st.fStop < 12 && activeCam === perspCam);
+        if (bokehPass.enabled) {
+          const focusDist = perspCam.position.distanceTo(controls.target);
+          const bokehUniforms = bokehPass.uniforms as Record<string, THREE.IUniform>;
+          bokehUniforms['focus'].value = focusDist;
+          bokehUniforms['aperture'].value = THREE.MathUtils.clamp(
+            0.00018 / Math.max(1.2, st.fStop),
+            0.00001,
+            0.00022,
+          );
+          bokehUniforms['maxblur'].value = THREE.MathUtils.clamp(
+            (14 - st.fStop) * 0.0009,
+            0,
+            0.012,
+          );
+        }
+        composer.render();
+      } else {
+        renderer.render(scene, activeCam);
+      }
+    }
+
+    // Generate initial dynamic HDRI environment from studio state
+    rebuildDynamicHdri();
+
+    onRegisterCanvasRef.current?.(renderer.domElement);
+
+    // Capture support for Render Queue / Video (bounded by live GPU MAX_VIEWPORT_DIMS)
     onRegisterCaptureRef.current?.((w: number, h: number) => {
       try {
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        const maxVp = gl?.getParameter ? (gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array | number[]) : [4096, 4096];
+        const capW = isSoftwareGl ? 1920 : Math.min(7680, maxVp?.[0] ?? 4096);
+        const capH = isSoftwareGl ? 1080 : Math.min(4320, maxVp?.[1] ?? 4096);
         const prevW = renderer.domElement.width;
         const prevH = renderer.domElement.height;
         const prevPR = renderer.getPixelRatio();
+        const targetW = Math.min(w, capW);
+        const targetH = Math.min(h, capH);
         renderer.setPixelRatio(1);
-        renderer.setSize(Math.min(w, 1920), Math.min(h, 1080), false);
+        renderer.setSize(targetW, targetH, false);
+        composer?.setSize(targetW, targetH);
         if (activeCam === perspCam) {
-          perspCam.aspect = w / h;
+          perspCam.aspect = targetW / targetH;
           perspCam.updateProjectionMatrix();
         }
-        renderer.render(scene, activeCam);
+        renderActiveFrame();
         const url = renderer.domElement.toDataURL('image/png');
         renderer.setPixelRatio(prevPR);
         renderer.setSize(prevW / prevPR, prevH / prevPR, false);
+        composer?.setSize(prevW / prevPR, prevH / prevPR);
         if (activeCam === perspCam) {
           perspCam.aspect = (container.clientWidth || width) / (container.clientHeight || height);
           perspCam.updateProjectionMatrix();
         }
-        renderer.render(scene, activeCam);
+        renderActiveFrame();
         return url;
       } catch {
         return null;
@@ -938,7 +1135,7 @@ export function StudioModelerViewport({
           orthoCam.position.copy(perspCam.position);
           orthoCam.lookAt(controls.target);
         }
-        renderer.render(scene, activeCam);
+        renderActiveFrame();
         const done = () => {
           renderBusy = false;
           if (cameraGoalRef.current.active || renderDirty) requestRender();
@@ -964,7 +1161,7 @@ export function StudioModelerViewport({
       lastTime = now;
       advanceMotion(dt);
       controls.update();
-      renderer.render(scene, activeCam);
+      renderActiveFrame();
       if (isSoftwareGl) afterDraw(tick);
       else frameId = requestAnimationFrame(tick);
     }
@@ -990,6 +1187,7 @@ export function StudioModelerViewport({
       orthoCam.right = (orthoSize * (w / h)) / 2;
       orthoCam.updateProjectionMatrix();
       renderer.setSize(w, h);
+      composer?.setSize(w, h);
       requestRender();
     };
     const obs = new ResizeObserver(handleResize);
@@ -1005,6 +1203,14 @@ export function StudioModelerViewport({
       controls.dispose();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      dynLightObjs.forEach((l) => l.dispose?.());
+      ssaoPass?.dispose();
+      bloomPass?.dispose();
+      bokehPass?.dispose();
+      outputPass?.dispose();
+      composer?.dispose();
+      if (dynEnvTarget) dynEnvTarget.dispose();
+      pmremGen.dispose();
       assembly.dispose();
       customGeos.forEach((g) => g.dispose());
       customPartMat.dispose();
@@ -1047,12 +1253,6 @@ export function StudioModelerViewport({
         ref={mountRef}
         data-testid="polyforge-studio-canvas"
         className="w-full h-full"
-        style={{
-          filter:
-            studioState.dofEnabled && studioState.fStop < 4
-              ? `blur(${Math.max(0, (4 - studioState.fStop) * 0.45).toFixed(2)}px)`
-              : undefined,
-        }}
       />
       {studioState.titleCardEnabled && studioState.titleCardText && (
         <div className="pointer-events-none absolute left-3 top-3 px-2.5 py-1 bg-[#0b1017]/90 border border-[#243244] rounded-sm font-mono text-[10px] text-slate-200">

@@ -57,9 +57,11 @@ const DRAFT_TOOLS: DraftToolType[] = [
 ];
 
 const SHEET_DIMS: Record<SheetSize, { w: number; h: number; label: string }> = {
+  A4: { w: 297, h: 210, label: 'A4 (297 × 210 mm)' },
   A3: { w: 420, h: 297, label: 'A3 (420 × 297 mm)' },
   A2: { w: 594, h: 420, label: 'A2 (594 × 420 mm)' },
   A1: { w: 841, h: 594, label: 'A1 (841 × 594 mm)' },
+  A0: { w: 1189, h: 841, label: 'A0 (1189 × 841 mm)' },
 };
 
 export function DraftModule({ studioState, solidSpecs }: DraftModuleProps) {
@@ -422,9 +424,11 @@ export function DraftModule({ studioState, solidSpecs }: DraftModuleProps) {
                   onChange={(e) => setSheetSize(e.target.value as SheetSize)}
                   className="px-2 py-1 bg-[#090d12] border border-[#2a3b50] text-slate-100 rounded-sm"
                 >
+                  <option value="A4">A4 (297×210)</option>
                   <option value="A3">A3 (420×297)</option>
                   <option value="A2">A2 (594×420)</option>
                   <option value="A1">A1 (841×594)</option>
+                  <option value="A0">A0 (1189×841)</option>
                 </select>
               </label>
               <label className="flex flex-col gap-0.5">
@@ -471,26 +475,14 @@ export function DraftModule({ studioState, solidSpecs }: DraftModuleProps) {
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() =>
-                  triggerTextFileDownload(
-                    'polyforge-draft-r12.dxf',
-                    generateDraftDxf('R12', entities, layers),
-                    'application/dxf',
-                  )
-                }
+                onClick={() => setDxfStatus('CONFIRM:R12')}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-sky-500 text-slate-950 font-semibold rounded-sm cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" /> Export DXF R12
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  triggerTextFileDownload(
-                    'polyforge-draft-r2000.dxf',
-                    generateDraftDxf('R2000', entities, layers),
-                    'application/dxf',
-                  )
-                }
+                onClick={() => setDxfStatus('CONFIRM:R2000')}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#0b1017] border border-[#2a3b50] text-slate-100 hover:border-sky-400 rounded-sm cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" /> Export DXF R2000
@@ -510,7 +502,46 @@ export function DraftModule({ studioState, solidSpecs }: DraftModuleProps) {
                 <Upload className="w-3.5 h-3.5" /> Import DXF
               </button>
             </div>
-            {dxfStatus && <div className="text-emerald-300 text-[10px]">{dxfStatus}</div>}
+            {dxfStatus?.startsWith('CONFIRM:') && (
+              <div
+                data-testid="draft-export-warning-gate"
+                className="p-2 border border-amber-500/60 bg-amber-950/35 rounded-sm space-y-1.5 text-[10px]"
+              >
+                <div className="text-amber-300 font-semibold">
+                  PRE-EXPORT PERSPECTIVE &amp; UNMEASURED CHECK
+                </div>
+                <div className="text-slate-200">
+                  Any sketch dimensions derived from photos or QF-* placeholders remain unverified until measured with physical calipers.
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fmt = dxfStatus === 'CONFIRM:R2000' ? 'R2000' : 'R12';
+                      triggerTextFileDownload(
+                        `polyforge-draft-${fmt.toLowerCase()}.dxf`,
+                        generateDraftDxf(fmt, entities, layers),
+                        'application/dxf',
+                      );
+                      setDxfStatus(`Exported DXF ${fmt} after calibration verification notice.`);
+                    }}
+                    className="px-2 py-1 bg-amber-400 text-slate-950 font-bold rounded-sm cursor-pointer"
+                  >
+                    Acknowledge &amp; Download DXF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDxfStatus(null)}
+                    className="px-2 py-1 border border-[#2a3b50] text-slate-300 rounded-sm cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            {dxfStatus && !dxfStatus.startsWith('CONFIRM:') && (
+              <div className="text-emerald-300 text-[10px]">{dxfStatus}</div>
+            )}
           </section>
         </div>
 

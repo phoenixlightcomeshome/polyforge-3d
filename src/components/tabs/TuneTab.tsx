@@ -1,10 +1,19 @@
-import { CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, RotateCcw, Flame } from 'lucide-react';
 import { DEFAULT_TUNE_PARAMS, TuneParams } from '../../data/sbc350Data';
 import { evaluateTuneState } from '../../utils/engineMath';
+import {
+  FailureFaultMode,
+  simulateWhatIfFault,
+} from '../../utils/engineSimulation';
 
 interface TuneTabProps {
   tune: TuneParams;
   onChangeTune: (next: TuneParams) => void;
+  faultMode: FailureFaultMode;
+  onChangeFaultMode: (mode: FailureFaultMode) => void;
+  onQuickSaveBuild?: () => void;
+  onOpenBuildsCompare?: () => void;
+  savedBuildsCount?: number;
 }
 
 interface ArcGaugeProps {
@@ -70,8 +79,39 @@ function ArcGauge({ label, valueText, ratio, accent = 'sky' }: ArcGaugeProps) {
   );
 }
 
-export function TuneTab({ tune, onChangeTune }: TuneTabProps) {
+export function TuneTab({
+  tune,
+  onChangeTune,
+  faultMode,
+  onChangeFaultMode,
+  onQuickSaveBuild,
+  onOpenBuildsCompare,
+  savedBuildsCount = 0,
+}: TuneTabProps) {
   const evaluation = evaluateTuneState(tune);
+  const faultSim = simulateWhatIfFault(faultMode, {
+    rpm: tune.rpm,
+    loadPct: Math.round((tune.ve / 100) * 70),
+  });
+
+  const applyFaultScenario = (mode: FailureFaultMode) => {
+    onChangeFaultMode(mode);
+    if (mode === 'Nominal') {
+      onChangeTune(DEFAULT_TUNE_PARAMS);
+      return;
+    }
+    const sim = simulateWhatIfFault(mode, { rpm: tune.rpm, loadPct: 80 });
+    onChangeTune({
+      ...tune,
+      afr: sim.afr,
+      fuelPressurePsi: sim.fuelPressurePsi,
+      oilPressurePsi: sim.oilPressurePsi,
+      ectF: sim.ectF,
+      oilTempF: sim.oilTempF,
+      coolantF: sim.coolantF,
+      egtF: sim.egtF,
+    });
+  };
 
   const updateField = <K extends keyof TuneParams>(key: K, val: TuneParams[K]) => {
     onChangeTune({ ...tune, [key]: val });
@@ -79,6 +119,82 @@ export function TuneTab({ tune, onChangeTune }: TuneTabProps) {
 
   return (
     <div className="space-y-4">
+      {/* Coupled What-If / Failure Simulation Strip */}
+      <div
+        data-testid="tune-fault-strip"
+        className={`flex flex-wrap items-center justify-between gap-3 border rounded-md px-4 py-2.5 font-mono text-xs ${
+          faultMode !== 'Nominal' || tune.ectF >= 225 || tune.oilPressurePsi < 24 || tune.afr >= 14.6
+            ? 'border-rose-500/70 bg-rose-950/25'
+            : 'border-[#243244] bg-[#0e151f]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+            <Flame className="w-3.5 h-3.5" />
+            WHAT-IF / FAILURE SIMULATOR:
+          </span>
+          {(['Nominal', 'Overheating', 'Low Oil Pressure', 'Running Lean'] as FailureFaultMode[]).map(
+            (mode) => (
+              <button
+                key={mode}
+                type="button"
+                data-testid={`tune-fault-${mode.toLowerCase().replace(/\s+/g, '-')}`}
+                onClick={() => applyFaultScenario(mode)}
+                className={`px-2.5 py-1 text-[11px] rounded-sm border cursor-pointer ${
+                  faultMode === mode
+                    ? mode === 'Nominal'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-semibold'
+                      : 'bg-rose-500 text-slate-950 border-rose-400 font-bold'
+                    : 'bg-[#0b1017] border-[#263549] text-slate-300 hover:border-amber-400/60'
+                }`}
+              >
+                {mode}
+              </button>
+            ),
+          )}
+        </div>
+        <span
+          className={`text-[10px] font-semibold ${
+            faultMode === 'Nominal' ? 'text-emerald-300' : 'text-rose-300'
+          }`}
+        >
+          {faultSim.diagnosisTitle}
+        </span>
+      </div>
+
+      {/* Local Build Snapshots & A/B Compare Shortcut */}
+      {(onQuickSaveBuild || onOpenBuildsCompare) && (
+        <div
+          data-testid="tune-builds-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border border-[#243244] bg-[#0b1017] rounded-md px-4 py-2 font-mono text-[11px]"
+        >
+          <span className="text-slate-300">
+            LOCAL BUILD SNAPSHOTS &amp; A/B COMPARE (JSON):{' '}
+            <strong className="text-sky-300">{savedBuildsCount} saved</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            {onQuickSaveBuild && (
+              <button
+                type="button"
+                onClick={onQuickSaveBuild}
+                className="px-2.5 py-1 bg-[#141e2b] hover:border-sky-400 border border-[#28374b] text-sky-200 rounded-sm cursor-pointer"
+              >
+                Save Snapshot
+              </button>
+            )}
+            {onOpenBuildsCompare && (
+              <button
+                type="button"
+                onClick={onOpenBuildsCompare}
+                className="px-2.5 py-1 bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400 text-sky-200 font-semibold rounded-sm cursor-pointer"
+              >
+                A/B Compare &amp; JSON Import/Export
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top Gauges Row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
         <ArcGauge
@@ -88,22 +204,22 @@ export function TuneTab({ tune, onChangeTune }: TuneTabProps) {
           accent="sky"
         />
         <ArcGauge
-          label="VE %"
-          valueText={`${tune.ve.toFixed(1)}%`}
-          ratio={tune.ve / 120}
-          accent="emerald"
+          label="OIL PSI"
+          valueText={`${tune.oilPressurePsi} PSI`}
+          ratio={tune.oilPressurePsi / 80}
+          accent={tune.oilPressurePsi < 24 ? 'rose' : 'emerald'}
         />
         <ArcGauge
-          label="SPARK"
-          valueText={`${tune.sparkDeg}°`}
-          ratio={tune.sparkDeg / 45}
-          accent={tune.sparkDeg > 36 ? 'amber' : 'sky'}
+          label="ECT / COOLANT"
+          valueText={`${tune.ectF}°F`}
+          ratio={(tune.ectF - 140) / 130}
+          accent={tune.ectF >= 225 ? 'rose' : tune.ectF >= 210 ? 'amber' : 'sky'}
         />
         <ArcGauge
           label="AFR"
           valueText={tune.afr.toFixed(1)}
-          ratio={(tune.afr - 10) / 6}
-          accent={tune.afr > 13 ? 'amber' : 'emerald'}
+          ratio={(tune.afr - 10) / 7}
+          accent={tune.afr >= 14.6 ? 'rose' : tune.afr > 13 ? 'amber' : 'emerald'}
         />
         <ArcGauge
           label="BOOST"
@@ -114,8 +230,8 @@ export function TuneTab({ tune, onChangeTune }: TuneTabProps) {
         <ArcGauge
           label="EGT"
           valueText={`${tune.egtF.toLocaleString()}°F`}
-          ratio={(tune.egtF - 800) / 800}
-          accent={tune.egtF > 1450 ? 'rose' : 'amber'}
+          ratio={(tune.egtF - 800) / 950}
+          accent={tune.egtF >= 1500 ? 'rose' : 'amber'}
         />
       </div>
 
@@ -128,7 +244,7 @@ export function TuneTab({ tune, onChangeTune }: TuneTabProps) {
             </h2>
             <button
               type="button"
-              onClick={() => onChangeTune(DEFAULT_TUNE_PARAMS)}
+              onClick={() => applyFaultScenario('Nominal')}
               className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-300 hover:text-sky-300 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
@@ -414,6 +530,17 @@ export function TuneTab({ tune, onChangeTune }: TuneTabProps) {
                 </li>
               ))}
             </ul>
+
+            {/* Visible Simulation Assumptions Panel */}
+            <div
+              data-testid="tune-assumptions-box"
+              className="mt-3 p-2.5 border border-amber-500/35 bg-[#0b1017] rounded-sm font-mono text-[10px] text-slate-300 space-y-1"
+            >
+              <div className="text-amber-300 font-semibold">
+                SIMULATION ASSUMPTIONS &amp; UNCERTAINTY (ILLUSTRATIVE)
+              </div>
+              <p>{faultSim.assumptionsDisclosure}</p>
+            </div>
           </section>
         </div>
       </div>

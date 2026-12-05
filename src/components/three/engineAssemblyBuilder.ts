@@ -24,6 +24,8 @@ export interface SubPartSelectionInfo {
 export interface PartMeshEntry {
   partId: string;
   mesh: THREE.Mesh;
+  basePosition: THREE.Vector3;
+  explodeVec: THREE.Vector3;
   isShell: boolean;
   isInternal: boolean;
   pbrMat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
@@ -49,6 +51,9 @@ export interface FlowVisualOptions {
   mainBearingTempF: number;
   rodBearingTempF: number;
   camBearingTempF: number;
+  egtF?: number;
+  ectF?: number;
+  faultActive?: boolean;
 }
 
 interface AnimatedPistonLink {
@@ -108,12 +113,23 @@ interface FuelSprayNode {
   mat: THREE.MeshStandardMaterial;
 }
 
+export interface AssemblyViewOptions {
+  explodedAmount?: number;
+  assemblyVisiblePartIds?: string[] | null;
+  assemblyActivePartId?: string | null;
+  assemblyTargetPartId?: string | null;
+}
+
 export interface BuiltEngineAssembly {
   profile: Engine3dProfile;
   engineGroup: THREE.Group;
   partEntries: PartMeshEntry[];
   clickableMeshes: THREE.Mesh[];
-  applyViewMode: (viewMode: EngineViewMode, selectedPartId: string | null) => void;
+  applyViewMode: (
+    viewMode: EngineViewMode,
+    selectedPartId: string | null,
+    assemblyOpts?: AssemblyViewOptions,
+  ) => void;
   animateCycle: (crankAngleDeg: number, rpm: number) => CrankKinematics;
   updateFlowVisuals: (opts: FlowVisualOptions) => void;
   dispose: () => void;
@@ -296,6 +312,17 @@ export function buildEngineAssembly(
     boltMatrices.push(dummyObj.matrix.clone());
   }
 
+  const EXPLODE_VECTORS: Record<string, THREE.Vector3> = {
+    block: new THREE.Vector3(0, 0, 0),
+    'camless-heads': new THREE.Vector3(0, 0.52, 0),
+    intake: new THREE.Vector3(0, 1.05, 0),
+    headers: new THREE.Vector3(0, -0.18, -0.35),
+    pulleys: new THREE.Vector3(0, 0, 0.58),
+    starter: new THREE.Vector3(0.42, -0.18, -0.15),
+    fan: new THREE.Vector3(0, 0, 0.92),
+    radiator: new THREE.Vector3(0, 0, 1.15),
+  };
+
   function registerPartMesh(opts: {
     partId: string;
     mesh: THREE.Mesh;
@@ -396,9 +423,20 @@ export function buildEngineAssembly(
     disposableGeos.push(mesh.geometry, edgesGeo);
     disposableMats.push(pbrMat, feaMat, thermalMat, gdtMat, edgesMat);
 
+    const explodeVec = (EXPLODE_VECTORS[partId] ?? new THREE.Vector3()).clone();
+    // Side-mounted headers & heads flare slightly outward horizontally when exploded
+    if (partId === 'headers' || partId === 'camless-heads') {
+      const worldX = posOffset.x;
+      if (Math.abs(worldX) > 0.25) {
+        explodeVec.x = Math.sign(worldX) * (partId === 'headers' ? 0.65 : 0.22);
+      }
+    }
+
     partEntries.push({
       partId,
       mesh,
+      basePosition: mesh.position.clone(),
+      explodeVec,
       isShell,
       isInternal,
       pbrMat,
@@ -613,6 +651,70 @@ export function buildEngineAssembly(
     subPartDimensions: '14.125" OD · 168 teeth · SFI 1.1',
     subPartNote: 'Engages starter pinion; mounts rear crank flange.',
     isInternal: true,
+  });
+
+  // Ring-gear perimeter teeth ring (24 representative hardened teeth around outer rim)
+  for (let gt = 0; gt < 24; gt++) {
+    const ga = (gt * Math.PI * 2) / 24;
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.042, 0.055));
+    tooth.position.set(Math.cos(ga) * 0.568, Math.sin(ga) * 0.568, -1.21);
+    tooth.rotation.z = ga;
+    rotatingCrankAssembly.add(tooth);
+    registerPartMesh({
+      partId: 'block',
+      mesh: tooth,
+      materialKind: 'machinedSteel',
+      feaBaseStress: 0.52,
+      thermalHex: 0xeab308,
+      thermalEmissiveHex: 0x713f12,
+      thermalEmissiveIntensity: 0.16,
+      gdtColorHex: 0x38bdf8,
+      subPartLabel: 'Flywheel Ring Gear Tooth Profile (168T)',
+      subPartMaterial: 'Induction-Hardened 1045 Ring',
+      subPartDimensions: '14.125" pitch dia · 0.025"–0.045" starter lash',
+      subPartNote: 'Meshes directly with starter pinion drive gear.',
+      isInternal: true,
+    });
+  }
+
+  // Spin-On Billet Oil Filter Canister + AN-8 Oil Cooler Adapter Block (Lower Left Skirt)
+  const oilFilterBodyGeo = new THREE.CylinderGeometry(0.115, 0.115, 0.28, 20);
+  const oilFilterBody = new THREE.Mesh(oilFilterBodyGeo);
+  oilFilterBody.position.set(-0.56, 0.52, -0.82);
+  oilFilterBody.rotation.z = 0.22;
+  engineGroup.add(oilFilterBody);
+  registerPartMesh({
+    partId: 'block',
+    mesh: oilFilterBody,
+    materialKind: 'blueAnodizedCap',
+    feaBaseStress: 0.28,
+    thermalHex: 0xf59e0b,
+    thermalEmissiveHex: 0x78350f,
+    thermalEmissiveIntensity: 0.24,
+    gdtColorHex: 0x38bdf8,
+    subPartLabel: 'Full-Flow Spin-On Oil Filter & Bypass Adapter',
+    subPartMaterial: 'Billet Filter Housing / 13/16"-16 Thread Spin-On',
+    subPartDimensions: '45 PSI nominal gallery pressure · 200°F sump oil',
+    subPartNote: 'Filters full oil pump discharge before feeding main & rod bearings.',
+  });
+
+  const oilBlockHex = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.09, 6));
+  oilBlockHex.rotation.z = Math.PI / 2;
+  oilBlockHex.position.set(-0.48, 0.66, -0.82);
+  engineGroup.add(oilBlockHex);
+  registerPartMesh({
+    partId: 'block',
+    mesh: oilBlockHex,
+    materialKind: 'warmBrass',
+    feaBaseStress: 0.22,
+    thermalHex: 0xf59e0b,
+    thermalEmissiveHex: 0x78350f,
+    thermalEmissiveIntensity: 0.18,
+    gdtColorHex: 0x38bdf8,
+    subPartLabel: 'AN-8 Oil Gallery Sender & Cooler Fitting',
+    subPartMaterial: 'Anodized Brass / Aluminum Hex Fitting',
+    subPartDimensions: '1/4" NPT -> AN-8 JIC flare',
+    subPartNote: 'Feeds oil pressure sensor & cooler circuit.',
   });
 
   // Cylinders, Sleeves, Pistons & Connecting Rods (True SBC cylinder numbering & 1-8-4-3-6-5-7-2 firing phase!)
@@ -2428,7 +2530,7 @@ export function buildEngineAssembly(
     subPartNote: 'Drives aluminum water pump impeller.',
   });
 
-  // Supercharger Pulley + Wide Toothed Belt
+  // Supercharger Pulley + Spring-Loaded Idler Tensioner + Wide Toothed Belt
   const hasTopBlower =
     profile.induction === 'weiand-671' || profile.induction === 'lsa-tvs-blower';
   if (hasTopBlower) {
@@ -2451,9 +2553,50 @@ export function buildEngineAssembly(
       subPartNote: 'Drives supercharger rotors with zero slip.',
     });
 
+    // Billet Spring-Loaded Cog Belt Idler Tensioner Bracket & Pulley
+    const tensionerArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.052, 0.055));
+    tensionerArm.position.set(-0.23, 1.46, 1.38);
+    tensionerArm.rotation.z = 0.52;
+    engineGroup.add(tensionerArm);
+    registerPartMesh({
+      partId: 'pulleys',
+      mesh: tensionerArm,
+      materialKind: 'polishedAluminum',
+      feaBaseStress: 0.41,
+      thermalHex: 0x0ea5e9,
+      thermalEmissiveHex: 0x0c4a6e,
+      thermalEmissiveIntensity: 0.08,
+      gdtColorHex: 0x38bdf8,
+      subPartLabel: 'Billet Blower Cog Belt Tensioner Arm',
+      subPartMaterial: '6061-T6 CNC Aluminum',
+      subPartDimensions: 'Dual-bearing eccentric adjuster',
+      subPartNote: 'Eliminates belt whip during rapid throttle snaps.',
+    });
+
+    const idlerGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.12, 20);
+    idlerGeo.rotateX(Math.PI / 2);
+    const idlerRoller = new THREE.Mesh(idlerGeo);
+    idlerRoller.position.set(-0.16, 1.54, 1.4);
+    engineGroup.add(idlerRoller);
+    registerPartMesh({
+      partId: 'pulleys',
+      mesh: idlerRoller,
+      materialKind: 'machinedSteel',
+      feaBaseStress: 0.38,
+      thermalHex: 0x0ea5e9,
+      thermalEmissiveHex: 0x0c4a6e,
+      thermalEmissiveIntensity: 0.1,
+      gdtColorHex: 0x38bdf8,
+      subPartLabel: 'Hardened Flanged Belt Idler Roller',
+      subPartMaterial: 'Machined Steel / Sealed Ball Bearing',
+      subPartDimensions: 'Ø2.75" flanged guide pulley',
+      subPartNote: 'Tracks 8mm cogged belt cleanly onto blower snout pulley.',
+    });
+
     const blowerBeltCurve = new THREE.CatmullRomCurve3(
       [
         new THREE.Vector3(-0.22, crankAxisY, 1.36),
+        new THREE.Vector3(-0.16, 1.54, 1.4),
         new THREE.Vector3(-0.15, 1.9, 1.42),
         new THREE.Vector3(0.0, 2.06, 1.42),
         new THREE.Vector3(0.15, 1.9, 1.42),
@@ -2873,7 +3016,7 @@ export function buildEngineAssembly(
   });
 
   // --------------------------------------------------------------------------
-  // 8. STARTER MOTOR ASSEMBLY ('starter')
+  // 8. STARTER MOTOR ASSEMBLY ('starter') + PINION NOSE CONE & TERMINAL STUDS
   // --------------------------------------------------------------------------
   const starterBodyGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.56, 20);
   starterBodyGeo.rotateX(Math.PI / 2);
@@ -2895,6 +3038,50 @@ export function buildEngineAssembly(
     subPartNote: 'Cranks 350ci forged rotating assembly.',
   });
 
+  const starterNoseGeo = new THREE.CylinderGeometry(0.095, 0.125, 0.22, 16);
+  starterNoseGeo.rotateX(Math.PI / 2);
+  const starterNose = new THREE.Mesh(starterNoseGeo);
+  starterNose.position.set(0.58, 0.56, -1.14);
+  engineGroup.add(starterNose);
+  registerPartMesh({
+    partId: 'starter',
+    mesh: starterNose,
+    materialKind: 'brushedAluminum',
+    feaBaseStress: 0.38,
+    thermalHex: 0x38bdf8,
+    thermalEmissiveHex: 0x0c4a6e,
+    thermalEmissiveIntensity: 0.1,
+    gdtColorHex: 0x38bdf8,
+    subPartLabel: 'Starter Billet Pinion Nose Housing & 9-Tooth Gear',
+    subPartMaterial: 'CNC 6061-T6 Aluminum / Hardened 9T Pinion',
+    subPartDimensions: '0.025"–0.045" 168T ring gear lash · 2× 3/8"-16 bolts @ 35 ft-lb',
+    subPartNote: 'Engages rear 168-tooth flywheel teeth.',
+  });
+
+  const starterPinionGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.09, 9);
+  starterPinionGeo.rotateX(Math.PI / 2);
+  const starterPinion = new THREE.Mesh(starterPinionGeo);
+  starterPinion.position.set(0.56, 0.56, -1.24);
+  engineGroup.add(starterPinion);
+  registerPartMesh({
+    partId: 'starter',
+    mesh: starterPinion,
+    materialKind: 'machinedSteel',
+    feaBaseStress: 0.62,
+    thermalHex: 0xf59e0b,
+    thermalEmissiveHex: 0x78350f,
+    thermalEmissiveIntensity: 0.14,
+    gdtColorHex: 0x38bdf8,
+    subPartLabel: '9-Tooth Hardened Starter Pinion Gear',
+    subPartMaterial: '8620 Case-Hardened Steel',
+    subPartDimensions: 'Mesh clearance 0.025"–0.045" to 168T flywheel',
+    subPartNote: 'Shimmed on passenger pad to prevent ring gear binding.',
+  });
+
+  // 2x Starter Knurled Mounting Bolts + Copper Battery Terminal Post
+  queueHexBolt(0.52, 0.44, -0.94, Math.PI / 2, 0, 0, 1.05);
+  queueHexBolt(0.68, 0.44, -0.94, Math.PI / 2, 0, 0, 1.05);
+
   const starterSolGeo = new THREE.CylinderGeometry(0.072, 0.072, 0.34, 16);
   starterSolGeo.rotateX(Math.PI / 2);
   const starterSolenoid = new THREE.Mesh(starterSolGeo);
@@ -2911,13 +3098,49 @@ export function buildEngineAssembly(
     gdtColorHex: 0x38bdf8,
     subPartLabel: 'Starter Engagement Solenoid & Copper Stud',
     subPartMaterial: 'Brushed Aluminum / Copper Terminal',
-    subPartDimensions: '12V high-current plunger relay',
+    subPartDimensions: '12V high-current plunger relay · 3/8"-16 stud @ 10 ft-lb',
     subPartNote: 'Engages pinion gear onto flywheel ring teeth.',
   });
 
+  const copperTerminal = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.08, 10));
+  copperTerminal.position.set(0.68, 0.78, -0.64);
+  engineGroup.add(copperTerminal);
+  registerPartMesh({
+    partId: 'starter',
+    mesh: copperTerminal,
+    materialKind: 'copperWinding',
+    feaBaseStress: 0.14,
+    thermalHex: 0xf59e0b,
+    thermalEmissiveHex: 0x78350f,
+    thermalEmissiveIntensity: 0.12,
+    gdtColorHex: 0x38bdf8,
+    subPartLabel: 'Starter Battery Positive Copper Terminal Stud',
+    subPartMaterial: 'C11000 Copper Stud',
+    subPartDimensions: '3/8"-16 UNC terminal post',
+    subPartNote: 'Feeds high-amperage 12V starter cranking current.',
+  });
+
   // --------------------------------------------------------------------------
-  // 9. 6-BLADE COOLING FAN ('fan')
+  // 9. 6-BLADE COOLING FAN & ALUMINUM SHROUD RING ('fan')
   // --------------------------------------------------------------------------
+  const fanShroudRing = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.026, 10, 32));
+  fanShroudRing.position.set(0, 0.56, 2.13);
+  engineGroup.add(fanShroudRing);
+  registerPartMesh({
+    partId: 'fan',
+    mesh: fanShroudRing,
+    materialKind: 'polishedAluminum',
+    feaBaseStress: 0.14,
+    thermalHex: 0x0ea5e9,
+    thermalEmissiveHex: 0x0c4a6e,
+    thermalEmissiveIntensity: 0.06,
+    gdtColorHex: 0x38bdf8,
+    subPartLabel: 'Aluminum Radiator Fan Shroud Ring',
+    subPartMaterial: '5052 Formed Aluminum',
+    subPartDimensions: '0.75"+ blade tip clearance',
+    subPartNote: 'Seals puller fan vacuum across louvered radiator core.',
+  });
+
   const fanHubGeo = new THREE.CylinderGeometry(0.11, 0.13, 0.11, 20);
   fanHubGeo.rotateX(Math.PI / 2);
   const fanHub = new THREE.Mesh(fanHubGeo);
@@ -2933,7 +3156,7 @@ export function buildEngineAssembly(
     gdtColorHex: 0x38bdf8,
     subPartLabel: 'Machined 4-Bolt Fan Pilot Hub',
     subPartMaterial: 'Machined Billet Steel',
-    subPartDimensions: '5/8" water pump pilot · 4-bolt flange',
+    subPartDimensions: '5/8" water pump pilot · 4× 5/16"-24 bolts @ 18 ft-lb',
     subPartNote: 'Balanced G6.3 @ 6,200 rpm.',
   });
 
@@ -3134,20 +3357,57 @@ export function buildEngineAssembly(
   }
 
   // --------------------------------------------------------------------------
-  // VIEW MODE SWITCHING
+  // VIEW MODE, EXPLODED OFFSET & STEP-BY-STEP ASSEMBLY SWITCHING
   // --------------------------------------------------------------------------
-  function applyViewMode(mode: EngineViewMode, selectedPartId: string | null) {
+  function applyViewMode(
+    mode: EngineViewMode,
+    selectedPartId: string | null,
+    assemblyOpts?: AssemblyViewOptions,
+  ) {
+    const explodedAmt = assemblyOpts?.explodedAmount ?? 0;
+    const visibleSet = assemblyOpts?.assemblyVisiblePartIds
+      ? new Set(assemblyOpts.assemblyVisiblePartIds)
+      : null;
+    const activeAsmPart = assemblyOpts?.assemblyActivePartId ?? null;
+    const targetAsmPart = assemblyOpts?.assemblyTargetPartId ?? null;
+
     if (instancedBolts) {
-      instancedBolts.visible = mode !== 'GD&T CLASH';
+      instancedBolts.visible = mode !== 'GD&T CLASH' && explodedAmt < 0.05 && !visibleSet;
     }
 
     for (const entry of partEntries) {
-      const isSelected = selectedPartId === entry.partId;
+      const isVisibleInStep = visibleSet ? visibleSet.has(entry.partId) : true;
+      entry.mesh.visible = isVisibleInStep;
+
+      // Apply exploded vector offset smoothly (skip internal reciprocating piston/valve stems so cycle stays intact)
+      if (!entry.isInternal) {
+        entry.mesh.position.set(
+          entry.basePosition.x + entry.explodeVec.x * explodedAmt,
+          entry.basePosition.y + entry.explodeVec.y * explodedAmt,
+          entry.basePosition.z + entry.explodeVec.z * explodedAmt,
+        );
+      }
+
+      const isSelected = selectedPartId === entry.partId || activeAsmPart === entry.partId;
+      const isTarget = targetAsmPart === entry.partId;
+
       entry.edgeOverlay.visible =
-        mode === 'GD&T CLASH' || isSelected || (mode === 'CUTAWAY / X-RAY' && entry.isShell);
+        isVisibleInStep &&
+        (mode === 'GD&T CLASH' ||
+          isSelected ||
+          isTarget ||
+          (mode === 'CUTAWAY / X-RAY' && entry.isShell));
       const edgeMat = entry.edgeOverlay.material as THREE.LineBasicMaterial;
       edgeMat.color.setHex(
-        isSelected ? 0x38bdf8 : mode === 'GD&T CLASH' ? 0xf59e0b : mode === 'CUTAWAY / X-RAY' ? 0x64748b : 0x38bdf8,
+        isSelected
+          ? 0x38bdf8
+          : isTarget
+            ? 0xf59e0b
+            : mode === 'GD&T CLASH'
+              ? 0xf59e0b
+              : mode === 'CUTAWAY / X-RAY'
+                ? 0x64748b
+                : 0x38bdf8,
       );
 
       if (mode === 'PBR') {
@@ -3176,15 +3436,18 @@ export function buildEngineAssembly(
         entry.mesh.material instanceof THREE.MeshStandardMaterial &&
         entry.mesh.material !== entry.cutawayMat
       ) {
-        entry.mesh.material.emissiveIntensity = isSelected
-          ? 0.42
-          : mode === 'THERMAL'
-            ? entry.thermalMat.emissiveIntensity
-            : 0;
-        if (isSelected && mode !== 'THERMAL') {
+        if (isSelected) {
           entry.mesh.material.emissive.setHex(0x0284c7);
-        } else if (mode !== 'THERMAL' && !entry.mesh.userData.bearingType) {
-          entry.mesh.material.emissive.setHex(0x000000);
+          entry.mesh.material.emissiveIntensity = 0.45;
+        } else if (isTarget) {
+          entry.mesh.material.emissive.setHex(0xd97706);
+          entry.mesh.material.emissiveIntensity = 0.28;
+        } else {
+          entry.mesh.material.emissiveIntensity =
+            mode === 'THERMAL' ? entry.thermalMat.emissiveIntensity : 0;
+          if (mode !== 'THERMAL' && !entry.mesh.userData.bearingType) {
+            entry.mesh.material.emissive.setHex(0x000000);
+          }
         }
       }
     }
@@ -3307,6 +3570,25 @@ export function buildEngineAssembly(
         spray.mesh.scale.set(pulseScale, 0.65 + active * 0.85, pulseScale);
         spray.mat.opacity = 0.18 + active * 0.78;
         spray.mat.emissiveIntensity = 0.35 + active * 1.45;
+      }
+    }
+
+    // 4. Dynamic Header / Block Thermal & Fault Heatmap Reactivity
+    const egtTemp = opts.egtF ?? 1120 + opts.rpm * 0.045;
+    const ectTemp = opts.ectF ?? opts.thermostatTempF;
+    const egtNorm = THREE.MathUtils.clamp((egtTemp - 980) / 720, 0, 1);
+    const ectNorm = THREE.MathUtils.clamp((ectTemp - 175) / 85, 0, 1);
+    for (const entry of partEntries) {
+      if (entry.partId === 'headers') {
+        const hdrCol = tempFToColor(950 + egtNorm * 750, 900, 1680);
+        entry.thermalMat.color.copy(hdrCol);
+        entry.thermalMat.emissive.copy(hdrCol);
+        entry.thermalMat.emissiveIntensity = 0.32 + egtNorm * 0.85;
+      } else if (entry.partId === 'block' && !entry.mesh.userData.bearingType) {
+        const blkCol = tempFToColor(175 + ectNorm * 95, 165, 275);
+        entry.thermalMat.color.copy(blkCol);
+        entry.thermalMat.emissive.copy(blkCol);
+        entry.thermalMat.emissiveIntensity = 0.14 + ectNorm * 0.48;
       }
     }
   }
